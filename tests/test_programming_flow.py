@@ -64,6 +64,7 @@ def test_samples_and_graded_on_the_real_judge(api, admin, regular_user, scenario
     with report.step("Публикуем версию задачи с открытым и закрытым кейсами"):
         task = scenario_data.task(
             admin,
+            topic_id=scenario_data.topic(admin, "Ввод и вывод"),
             title=f"Echo {language}",
             statement="Повторите входную строку.",
             task_type="programming",

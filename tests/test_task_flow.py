@@ -24,6 +24,7 @@ def test_task_solve_wrong_then_right(api, admin, regular_user, scenario_data):
     with report.step("1. Администратор создаёт задачу с двумя вариантами ответа"):
         task = scenario_data.task(
             admin,
+            topic_id=scenario_data.topic(admin, "Тест выбора варианта"),
             title="Чему равно 2 + 2?",
             statement="Выберите единственный верный вариант.",
             options=[("4", True), ("5", False)],
@@ -89,6 +90,7 @@ def test_task_collect_publish_solve_by_code_via_sandbox(api, admin, regular_user
         # В детерминированном ядре создаём программную задачу напрямую и публикуем её.
         task = scenario_data.task(
             admin,
+            topic_id=scenario_data.topic(admin, "Работа со строками"),
             title="Эхо",
             statement="Выведите входную строку без изменений.",
             options=[],
@@ -140,6 +142,7 @@ def test_programming_solution_is_executed_and_wrong_code_rejected(api, admin, re
     with report.step("1. Автор создаёт программную задачу с публичными примерами"):
         task = scenario_data.task(
             admin, title="Число путей коня", task_type="programming", difficulty="easy", options=[],
+            topic_id=scenario_data.topic(admin, "Динамическое программирование"),
             statement="На доске n × m конь идёт из (0, 0) в (n-1, m-1), только на (2, 1) или (1, 2). Выведите число путей.",
             examples=[{"input": "3 2", "output": "1", "explanation": "Один ход"},
                       {"input": "4 4", "output": "2", "explanation": "Два порядка ходов"},
