@@ -1,7 +1,12 @@
 import json
+from unittest.mock import Mock
+
+import pytest
+from requests import Response
 
 from src import report
-from src.api.gateway import AuthContext
+from src.api.gateway import AuthContext, Gateway
+from src.api.graphql_client import GraphQLClient
 from src.http_error import HttpError
 
 
@@ -38,7 +43,6 @@ def test_auth_context_repr_never_contains_password_or_token():
 
 
 def test_evidence_gate_rejects_leak_without_echoing_the_secret(tmp_path):
-    import pytest
     from scripts.check_evidence import verify_evidence
 
     path = tmp_path / 'result.json'
@@ -58,3 +62,35 @@ def test_service_diagnostics_redact_generated_secrets_and_unknown_jwts():
     assert 'generated-private-password' not in cleaned
     assert 'eyJ' not in cleaned
     assert cleaned == 'password=[REDACTED] token=[REDACTED]'
+
+
+def test_session_facade_does_not_attach_private_responses(monkeypatch):
+    def respond(payload):
+        response = Response()
+        response.status_code = 200
+        response._content = json.dumps(payload).encode()
+        return response
+
+    client = GraphQLClient(base_url="http://gateway.test")
+    actor = AuthContext(
+        token="fixture-session", user_id="student", email="student@example.test", username="student",
+    )
+    post = Mock(side_effect=[
+        respond({"data": {"me": {"id": actor.user_id}}}),
+        respond({"data": {"logout": True}}),
+        respond({"errors": [{"extensions": {"code": "UNAUTHENTICATED"}, "message": "private upstream detail"}]}),
+    ])
+    attach = Mock()
+    monkeypatch.setattr(client.session, "post", post)
+    monkeypatch.setattr(report, "attach_json", attach)
+    api = Gateway(client)
+
+    assert api.current_user_id(actor) == actor.user_id
+    assert api.logout(actor) is True
+    with pytest.raises(HttpError) as denied:
+        api.current_user_id(actor)
+
+    assert denied.value.response == {"errors": [{"extensions": {"code": "UNAUTHENTICATED"}}]}
+    assert "private upstream detail" not in str(denied.value)
+    assert all(call.kwargs["headers"]["Authorization"] == f"Bearer {actor.token}" for call in post.call_args_list)
+    attach.assert_not_called()

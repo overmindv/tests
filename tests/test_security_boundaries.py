@@ -10,6 +10,34 @@ from src.http_error import HttpError
 pytestmark = pytest.mark.e2e
 
 
+@pytest.mark.auth
+@pytest.mark.skip_ci  # The legacy source stack predates server-side session revocation.
+@allure.title("Выход закрывает только текущую сессию")
+def test_logout_revokes_only_current_session(api, regular_user):
+    password = regular_user.password
+    if password is None:
+        pytest.fail("В фикстуре нет пароля для повторного входа")
+
+    with report.step("Открываем вторую сессию того же аккаунта"):
+        current = api.login(regular_user.email, password)
+        asserts.is_true(current.token != regular_user.token, "Вход выдал новую сессию")
+        for session in (regular_user, current):
+            asserts.equal(api.current_user_id(session), regular_user.user_id, "Профиль доступен в обеих сессиях")
+
+    with report.step("Выходим из второй сессии"):
+        asserts.is_true(api.logout(current), "Gateway подтвердил выход")
+        with pytest.raises(HttpError) as denied:
+            api.current_user_id(current)
+        asserts.equal(
+            denied.value.response,
+            {"errors": [{"extensions": {"code": "UNAUTHENTICATED"}}]},
+            "Отозванная сессия больше не открывает профиль",
+        )
+
+    with report.step("Первая сессия остается действующей"):
+        asserts.equal(api.current_user_id(regular_user), regular_user.user_id, "Первая сессия не отозвана")
+
+
 @pytest.mark.tasks
 @pytest.mark.progress
 @allure.title("Два студента видят только свои решения одной задачи")
