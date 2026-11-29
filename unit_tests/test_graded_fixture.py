@@ -4,8 +4,9 @@ from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
+import yaml
 
-from scripts.run_graded_e2e import validate_stack
+from scripts.run_graded_e2e import sqlite_manifest, validate_stack
 from src.api import suite_fixture
 from src.api.gateway import AuthContext, Task
 
@@ -71,11 +72,44 @@ def test_stack_rejects_non_isolated_network(model, tmp_path):
         validate_stack(model, tmp_path)
 
 
+def test_worker_only_gets_inline_language_manifest(model, tmp_path):
+    source = "sandbox-graded-languages"
+    model["configs"] = {source: {"content": "schema_version: sandbox.languages.v1"}}
+    model["services"]["sandbox"] = {
+        "configs": [{"source": source, "target": "/etc/sandbox-graded-languages.yaml"}],
+    }
+    validate_stack(model, tmp_path)
+    model["configs"][source]["file"] = "/host/config"
+    with pytest.raises(RuntimeError, match="config must be inline"):
+        validate_stack(model, tmp_path)
+    del model["configs"][source]["file"]
+    model["services"]["sandbox"]["configs"][0]["target"] = "/etc/sandbox-graded.yaml"
+    with pytest.raises(RuntimeError, match="Unexpected config mount"):
+        validate_stack(model, tmp_path)
+
+
+def test_sqlite_manifest_enables_only_sqlite_in_a_copy(tmp_path):
+    path = tmp_path / "languages.yaml"
+    original = {
+        "schema_version": "sandbox.languages.v1",
+        "languages": [
+            {"id": "python", "enabled": True},
+            {"id": "sqlite", "enabled": False, "versions": [{"version": "3.46"}]},
+            {"id": "swift", "enabled": False},
+        ],
+    }
+    path.write_text(yaml.safe_dump(original), encoding="utf-8")
+    actual = yaml.safe_load(sqlite_manifest(path))
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == original
+    original["languages"][1]["enabled"] = True
+    assert actual == original
+
+
 def test_suite_is_not_published_outside_grading_stack(monkeypatch):
     monkeypatch.setenv("GRADED_E2E", "1")
     monkeypatch.setattr(suite_fixture.config, "BASE_URL", "https://example.test")
     start = Mock()
     monkeypatch.setattr(suite_fixture.requests, "Session", start)
     with pytest.raises(RuntimeError, match="dedicated graded E2E"):
-        suite_fixture.publish_echo_suite(ADMIN, TASK, "python", "hidden-fixture\n")
+        suite_fixture.publish_suite(ADMIN, TASK, "sqlite", [])
     start.assert_not_called()
