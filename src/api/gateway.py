@@ -151,6 +151,8 @@ _Q = {
     "create_topic": "mutation CreateTopic($input: CreateTopicInput!) { createTopic(input: $input) { id title status } }",
     "delete_topic": "mutation DeleteTopic($id: ID!) { deleteTopic(id: $id) }",
     "delete_task": "mutation DeleteTask($id: ID!) { deleteITTask(id: $id) }",
+    "me": "query Me { me { id } }",
+    "logout": "mutation Logout { logout }",
     "register": (
         "mutation Register($input: RegisterInput!) {"
         f" register(input: $input) {{ token expiresAt user {{ {_USER_FIELDS} }} }}"
@@ -268,6 +270,14 @@ class Gateway:
                 {"input": {"email": email, "password": password}},
             )
         return self._auth_from_payload(data["login"], password=password)
+
+    def current_user_id(self, actor: AuthContext) -> str:
+        data = self.gql.execute("me", _Q["me"], token=actor.token, capture_body=False)
+        return data["me"]["id"]
+
+    def logout(self, actor: AuthContext) -> bool:
+        data = self.gql.execute("logout", _Q["logout"], token=actor.token, capture_body=False)
+        return data["logout"]
 
     def set_admin_by_username(self, admin: AuthContext, username: str, admin_flag: bool = True) -> dict:
         with report.step("Назначаем роль admin пользователю {username}", username=username):

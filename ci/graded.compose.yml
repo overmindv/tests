@@ -275,7 +275,13 @@ services:
         source: ${GRADED_EVIDENCE_DIR:?run scripts/run_graded_e2e.py}
         target: /evidence
         bind: {create_host_path: false}
-    command: ["python", "-m", "pytest", "--tb=short", "tests/test_programming_flow.py"]
+    command:
+      - python
+      - -m
+      - pytest
+      - --tb=short
+      - tests/test_programming_flow.py
+      - tests/test_security_boundaries.py::test_logout_revokes_only_current_session
     depends_on:
       api-gateway: {condition: service_started}
       sandbox: {condition: service_healthy}
