@@ -11,3 +11,4 @@ jsonpath-ng==1.7.0
 deepdiff==8.0.1
 python-dotenv==1.0.1
 python-dateutil==2.9.0.post0
+PyYAML==6.0.3

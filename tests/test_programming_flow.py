@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
 
 from src import asserts, generate, report
 from src.api.gateway import ITCodeSubmission
-from src.api.suite_fixture import PUBLIC_INPUT, publish_echo_suite
+from src.api.suite_fixture import PUBLIC_INPUT, create_programming_draft, publish_suite, verify_reference
 from src.http_error import HttpError
 
 pytestmark = [
@@ -31,6 +32,50 @@ PROGRAMS = {
         "wait": 'package main\nimport "time"\nfunc main() { time.Sleep(3*time.Second) }\n',
     },
 }
+SQL_JOIN = "SELECT courses.title FROM courses JOIN lessons USING (course_id);"
+SQL_DISTINCT = "SELECT DISTINCT courses.title FROM courses JOIN lessons USING (course_id);"
+
+
+@pytest.fixture
+def publish_programming_task(api, admin, scenario_data, request):
+    def publish(title, statement, language, cases, reference):
+        topic_id = scenario_data.topic(admin, "Практика программирования")
+        task_id = create_programming_draft(admin, topic_id, title, statement, cases[0])
+        request.addfinalizer(lambda: asserts.equal(api.delete_task(admin, task_id), True, "Тестовая задача удалена"))
+        draft = api.admin_it_task(admin, task_id)
+        version_id = publish_suite(admin, draft, language, cases)
+        current = api.admin_it_task(admin, task_id)
+        asserts.equal(current.taskVersionId, version_id, "Задача ссылается на опубликованный набор")
+        verify_reference(admin, current, language, reference)
+        publication = api.change_task_status(admin, task_id, "published")
+        asserts.equal(publication["status"], "published", "Задача опубликована")
+        return api.admin_it_task(admin, task_id)
+
+    return publish
+
+
+def _sqlite_case(title: str, lesson_count: int, *, hidden: bool) -> dict:
+    fixture = {
+        "ordered": False,
+        "tables": [
+            {
+                "name": "courses",
+                "columns": [{"name": "course_id", "type": "INTEGER"}, {"name": "title", "type": "TEXT"}],
+                "rows": [[1, title], [2, "No lessons"]],
+            },
+            {
+                "name": "lessons",
+                "columns": [{"name": "course_id", "type": "INTEGER"}],
+                "rows": [[1] for _ in range(lesson_count)],
+            },
+        ],
+    }
+    return {
+        "id": "suite-private" if hidden else "suite-sample",
+        "input": json.dumps(fixture),
+        "output": json.dumps([[title] for _ in range(lesson_count)]),
+        "hidden": hidden,
+    }
 
 
 def _completed(api, actor, submission_id):
@@ -58,24 +103,20 @@ def _check_private(submission: ITCodeSubmission, hidden: str) -> None:
 
 
 @pytest.mark.parametrize("language", ["python", "go"])
-def test_samples_and_graded_on_the_real_judge(api, admin, regular_user, scenario_data, language):
+def test_samples_and_graded_on_the_real_judge(api, regular_user, publish_programming_task, language):
     program = PROGRAMS[language]
     hidden = f"private-{generate.uuid4()}"
     with report.step("Публикуем версию задачи с открытым и закрытым кейсами"):
-        task = scenario_data.task(
-            admin,
-            topic_id=scenario_data.topic(admin, "Ввод и вывод"),
-            title=f"Echo {language}",
-            statement="Повторите входную строку.",
-            task_type="programming",
-            options=[],
-            examples=[{"input": PUBLIC_INPUT, "output": PUBLIC_INPUT}],
+        current = publish_programming_task(
+            f"Echo {language}",
+            "Повторите входную строку.",
+            language,
+            [
+                {"id": "suite-sample", "input": PUBLIC_INPUT, "output": PUBLIC_INPUT, "hidden": False},
+                {"id": "suite-private", "input": hidden + "\n", "output": hidden + "\n", "hidden": True},
+            ],
+            program["echo"],
         )
-        version_id = publish_echo_suite(admin, task, language, hidden + "\n")
-        publication = api.change_task_status(admin, task.id, "published")
-        asserts.equal(publication["status"], "published", "Задача опубликована")
-        current = api.admin_it_task(admin, task.id)
-        asserts.equal(current.taskVersionId, version_id, "Задача ссылается на опубликованный набор")
     with report.step("Проверяем открытый пример"):
         sample = _wait(
             api,
@@ -142,10 +183,38 @@ def test_samples_and_graded_on_the_real_judge(api, admin, regular_user, scenario
             _check_private(result, hidden)
             results.append(result)
     with report.step("Проверяем историю без закрытых данных"):
-        page = api.my_code_submissions(regular_user, task.id)
+        page = api.my_code_submissions(regular_user, current.id)
         asserts.equal(
             {item.id for item in page.items}, {sample.id, *(item.id for item in results)}, "История без дублей"
         )
         for item in page.items:
             if item.id != sample.id:
                 _check_private(item, hidden)
+
+
+def test_sqlite_graded_join(api, regular_user, publish_programming_task):
+    hidden = f"private-{generate.uuid4()}"
+    with report.step("Публикуем задачу на JOIN с дублем в закрытом примере"):
+        task = publish_programming_task(
+            "Уроки по курсам",
+            "Выведите название курса для каждого урока. Одинаковые названия не удаляйте.",
+            "sqlite",
+            [_sqlite_case("Sample course", 1, hidden=False), _sqlite_case(hidden, 2, hidden=True)],
+            SQL_JOIN,
+        )
+    expected = {}
+    for sql, verdict in ((SQL_JOIN, "accepted"), (SQL_DISTINCT, "wrong_answer")):
+        with report.step("Отправляем solution.sql, ожидаемый вердикт: {verdict}", verdict=verdict):
+            submission = api.submit_code(
+                regular_user, task, sql, "solution.sql", "sqlite", generate.uuid4(), run_mode="graded"
+            )
+            result = _wait(api, regular_user, submission)
+            asserts.equal(result.language, "sqlite", "Посылка выполнена как SQLite")
+            asserts.equal(result.verdict, verdict, "Вердикт учитывает дубли строк")
+            _check_private(result, hidden)
+            expected[result.id] = verdict
+    with report.step("Проверяем вердикты SQLite в истории ученика"):
+        page = api.my_code_submissions(regular_user, task.id)
+        asserts.equal({item.id: item.verdict for item in page.items}, expected, "В истории оба результата")
+        for item in page.items:
+            _check_private(item, hidden)

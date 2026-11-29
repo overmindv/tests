@@ -31,7 +31,7 @@ _CODE_DIAGNOSTICS = (
     " failure { code message }"
 )
 CodeRunMode = Literal["samples", "graded"]
-ProgrammingLanguage = Literal["python", "go"]
+ProgrammingLanguage = Literal["python", "go", "sqlite"]
 
 
 class TaskOption(BaseModel):

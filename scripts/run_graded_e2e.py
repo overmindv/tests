@@ -8,8 +8,11 @@ import secrets
 import subprocess
 import tarfile
 import tempfile
+from ipaddress import IPv4Network
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_ENDPOINTS = ("unix://", "npipe://")
@@ -17,10 +20,15 @@ SERVICE_IMAGES = {
     "GATEWAY": ("api-gateway", "api-gateway", "Dockerfile"),
     "TASKS": ("tasks", "tasks", "Dockerfile"),
     "USERS": ("users", "users", "Dockerfile"),
+    "ENTITIES": ("entities", "entities", "Dockerfile"),
     "WORKER": ("worker", "sandbox", "deployments/docker/Dockerfile.worker"),
     "JUDGE": ("judge", "sandbox", "deployments/docker/Dockerfile.gojudge-runtime"),
 }
 _JUDGES = {"gojudge", "gojudge-compiler"}
+_SANDBOX_CONFIGS = {
+    "sandbox-graded": "/etc/sandbox-graded.yaml",
+    "sandbox-graded-languages": "/etc/sandbox-graded-languages.yaml",
+}
 
 
 def output(*args: str) -> str:
@@ -82,6 +90,15 @@ def build_images(workspace: Path, run_dir: Path) -> tuple[dict[str, str], dict[s
     return refs, images
 
 
+def sqlite_manifest(path: Path) -> str:
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+    sqlite = [language for language in manifest["languages"] if language["id"] == "sqlite"]
+    if len(sqlite) != 1:
+        raise RuntimeError("Expected one SQLite runtime in the Sandbox manifest")
+    sqlite[0]["enabled"] = True
+    return yaml.safe_dump(manifest, sort_keys=False)
+
+
 def validate_stack(model: dict[str, Any], evidence: Path) -> None:
     networks = model["networks"]
     if set(networks) != {"default", "judge"} or any(
@@ -91,7 +108,7 @@ def validate_stack(model: dict[str, Any], evidence: Path) -> None:
     if model.get("volumes"):
         raise RuntimeError("Graded E2E cannot use persistent volumes")
     for name, source in model.get("configs", {}).items():
-        if name != "sandbox-graded" or not source.get("content") or set(source) - {"name", "content"}:
+        if name not in _SANDBOX_CONFIGS or not source.get("content") or set(source) - {"name", "content"}:
             raise RuntimeError("Graded E2E config must be inline")
     for name, service in model["services"].items():
         if any(
@@ -112,8 +129,7 @@ def validate_stack(model: dict[str, Any], evidence: Path) -> None:
         for source in service.get("configs", ()):
             if (
                 name != "sandbox"
-                or source["source"] != "sandbox-graded"
-                or source["target"] != "/etc/sandbox-graded.yaml"
+                or _SANDBOX_CONFIGS.get(source["source"]) != source["target"]
             ):
                 raise RuntimeError(f"Unexpected config mount in graded E2E service {name}")
         for mount in service.get("volumes", ()):
@@ -130,7 +146,16 @@ def validate_stack(model: dict[str, Any], evidence: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run graded submissions on an isolated local stack")
     parser.add_argument("--workspace", type=Path, default=ROOT.parent, help="Directory with Overmindv Git clones")
+    parser.add_argument(
+        "--subnets", type=IPv4Network, nargs=2, metavar=("DEFAULT", "JUDGE"),
+        help="Set private IPv4 subnets if Docker's default address pools are exhausted",
+    )
     args = parser.parse_args()
+    if args.subnets is not None:
+        default, judge = args.subnets
+        private = [IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+        if default.overlaps(judge) or not all(any(net.subnet_of(pool) for pool in private) for net in args.subnets):
+            parser.error("--subnets requires two distinct, non-overlapping private IPv4 ranges")
     require_local_docker()
     run_dir = Path(tempfile.mkdtemp(prefix="overmindv-graded-"))
     evidence = run_dir / "evidence"
@@ -143,11 +168,14 @@ def main() -> int:
     env = {
         **os.environ,
         **images,
+        "GRADED_LANGUAGES_MANIFEST": sqlite_manifest(run_dir / "sandbox/configs/languages.yaml"),
         **{
             f"GRADED_{key}": secrets.token_hex(24)
             for key in (
                 "USERS_PASSWORD",
                 "TASKS_PASSWORD",
+                "ENTITIES_PASSWORD",
+                "ENTITIES_GATEWAY_TOKEN",
                 "JWT",
                 "S3_ROOT",
                 "S3_READER",
@@ -175,6 +203,14 @@ def main() -> int:
         "-f",
         str(ROOT / "ci/graded.compose.yml"),
     ]
+    if args.subnets is not None:
+        override = run_dir / "networks.json"
+        networks = {
+            name: {"ipam": {"config": [{"subnet": str(subnet)}]}}
+            for name, subnet in zip(("default", "judge"), args.subnets, strict=True)
+        }
+        override.write_text(json.dumps({"networks": networks}), encoding="utf-8")
+        compose.extend(("-f", str(override)))
     model = json.loads(subprocess.check_output([*compose, "--profile", "test", "config", "--format", "json"], env=env))
     validate_stack(model, evidence)
     try:
