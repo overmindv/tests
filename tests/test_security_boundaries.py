@@ -1,12 +1,17 @@
+import os
+from collections.abc import Callable
+
 import allure
 import pytest
 
-from src import asserts, report
+from src import asserts, generate, report
 from src.http_error import HttpError
 
-pytestmark = [pytest.mark.e2e, pytest.mark.tasks, pytest.mark.progress]
+pytestmark = pytest.mark.e2e
 
 
+@pytest.mark.tasks
+@pytest.mark.progress
 @allure.title("Два студента видят только свои решения одной задачи")
 def test_submission_access_is_scoped_to_student(api, admin, regular_user, scenario_data):
     with report.step("Публикуем задачу и сохраняем два ответа от разных студентов"):
@@ -45,3 +50,49 @@ def test_submission_access_is_scoped_to_student(api, admin, regular_user, scenar
                 {"errors": [{"extensions": {"code": "PERMISSION_DENIED"}}]},
                 "Gateway отклонил чтение чужого решения",
             )
+
+
+def _expect_hidden(read: Callable[[], object], message: str) -> None:
+    with pytest.raises(HttpError) as denied:
+        read()
+    asserts.equal(denied.value.response, {"errors": [{"extensions": {"code": "NOT_FOUND"}}]}, message)
+
+
+@pytest.mark.skipif(
+    os.getenv("OVM_E2E_ISOLATED_STACK") != "1",
+    reason="Черновики без удаления через Gateway оставляем только в одноразовом стеке",
+)
+@allure.title("Другой пользователь не видит черновик, его текст и историю")
+def test_unpublished_draft_is_visible_only_to_author(api, regular_user, scenario_data):
+    author = regular_user
+    reader = scenario_data.user()
+    slug = f"e2e-draft-{generate.uuid4()}"
+    private_source = f"# Черновик\n\nfixture-private-draft-{generate.uuid4()}"
+    with report.step("Автор создает черновик и сохраняет новую ревизию"):
+        draft = api.materials.create_draft(author, title="Черновик про очереди", slug=slug, source="# Очередь")
+        if draft.revision is None:
+            pytest.fail("Черновик создан без ревизии")
+        initial_id = draft.revision.id
+        saved = api.materials.save_draft(
+            author, material_id=draft.id, expected_revision_id=initial_id, source=private_source,
+        )
+        asserts.not_equal(saved.id, initial_id, "Сохранена новая ревизия")
+
+    with report.step("Автор видит свой черновик и обе его ревизии"):
+        own = api.materials.detail(author, draft.id)
+        if own is None or own.revision is None:
+            pytest.fail("Автор не получил черновик с текстом")
+        asserts.equal(own.status, "draft", "Материал остался черновиком")
+        asserts.equal(own.revision.id, saved.id, "Открылась текущая ревизия")
+        asserts.is_true(own.revision.source == private_source, "Автору доступен сохраненный текст")
+        history = api.materials.revisions(author, draft.id)
+        asserts.equal([revision.id for revision in history.items], [saved.id, initial_id], "В истории обе ревизии")
+        own_catalog = api.materials.catalog(author, author_id=author.user_id, status="draft")
+        asserts.equal([item.id for item in own_catalog.items], [draft.id], "Черновик есть в каталоге автора")
+
+    with report.step("Публичная карточка и история черновика недоступны читателю"):
+        _expect_hidden(lambda: api.materials.detail(author, draft.id, published=True), "Черновик не опубликован")
+        _expect_hidden(lambda: api.materials.detail(reader, draft.id), "Текст скрыт от другого пользователя")
+        _expect_hidden(lambda: api.materials.revisions(reader, draft.id), "История скрыта от другого пользователя")
+        reader_catalog = api.materials.catalog(reader, author_id=author.user_id, status="draft")
+        asserts.is_empty(reader_catalog.items, "Чужой черновик не попал в каталог")
