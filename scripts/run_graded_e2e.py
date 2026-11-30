@@ -8,6 +8,7 @@ import secrets
 import subprocess
 import tarfile
 import tempfile
+from contextlib import nullcontext
 from ipaddress import IPv4Network
 from pathlib import Path
 from typing import Any
@@ -15,9 +16,11 @@ from typing import Any
 import yaml
 
 if __package__:
+    from .capacity_resources import sample_resources
     from .check_evidence import verify_evidence
     from .checked_output import run_checked_output
 else:
+    from capacity_resources import sample_resources
     from check_evidence import verify_evidence
     from checked_output import run_checked_output
 
@@ -168,6 +171,7 @@ def validate_stack(model: dict[str, Any], evidence: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run graded submissions on an isolated local stack")
     parser.add_argument("--workspace", type=Path, default=ROOT.parent, help="Directory with Overmindv Git clones")
+    parser.add_argument("--capacity", action="store_true", help="Run the bounded workload instead of the default scenarios")
     parser.add_argument(
         "--subnets", type=IPv4Network, nargs=2, metavar=("DEFAULT", "JUDGE"),
         help="Set private IPv4 subnets if Docker's default address pools are exhausted",
@@ -235,23 +239,41 @@ def main() -> int:
         "-f",
         str(ROOT / "ci/graded.compose.yml"),
     ]
+    overrides = {}
     if args.subnets is not None:
-        override = run_dir / "networks.json"
-        networks = {
+        overrides["networks"] = {
             name: {"ipam": {"config": [{"subnet": str(subnet)}]}}
             for name, subnet in zip(("default", "judge"), args.subnets, strict=True)
         }
-        override.write_text(json.dumps({"networks": networks}), encoding="utf-8")
+    if args.capacity:
+        overrides["services"] = {"sandbox": {"environment": {"SANDBOX_MAX_IN_FLIGHT": "2"}}}
+    if overrides:
+        override = run_dir / "overrides.json"
+        override.write_text(json.dumps(overrides), encoding="utf-8")
         compose.extend(("-f", str(override)))
     model = json.loads(subprocess.check_output([*compose, "--profile", "test", "config", "--format", "json"], env=env))
     validate_stack(model, evidence)
     try:
         secrets_to_check = list(credentials.values())
-        print("Running graded scenarios", flush=True)
-        result = run_checked_output(
-            [*compose, "run", "--build", "--rm", "-T", "test"], env=env, secrets=secrets_to_check,
-        )
-        verify_evidence([evidence / "allure"], secrets_to_check)
+        command = [*compose, "run", "--build", "--rm", "-T"]
+        resources = evidence / "capacity-resources.json"
+        if args.capacity:
+            command.extend((
+                "-e", "GRADED_CAPACITY=1", "test", "python", "-m", "pytest", "--tb=short",
+                "tests/test_programming_flow.py::test_bounded_capacity",
+            ))
+        else:
+            command.append("test")
+        print("Running graded capacity workload" if args.capacity else "Running graded scenarios", flush=True)
+        with sample_resources(project, resources) if args.capacity else nullcontext():
+            result = run_checked_output(command, env=env, secrets=secrets_to_check)
+        artifacts = [evidence / "allure"]
+        if args.capacity:
+            timings = evidence / "capacity.json"
+            if result == 0 and (not timings.is_file() or not json.loads(resources.read_text(encoding="utf-8"))["services"]):
+                raise RuntimeError("Capacity scenario did not produce timing and resource measurements")
+            artifacts.extend(path for path in (timings, resources) if path.is_file())
+        verify_evidence(artifacts, secrets_to_check)
         return result
     finally:
         subprocess.run([*compose, "stop"], check=True, env=env)

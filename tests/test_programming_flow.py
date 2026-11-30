@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from time import perf_counter_ns
 
 import pytest
 
 from src import asserts, generate, report
-from src.api.gateway import ITCodeSubmission
+from src.api.gateway import AuthContext, Gateway, ITCodeSubmission, ProgrammingLanguage, Task
+from src.api.graphql_client import GraphQLClient
 from src.api.suite_fixture import PUBLIC_INPUT, create_programming_draft, publish_suite, verify_reference
 from src.http_error import HttpError
 
@@ -34,6 +38,9 @@ PROGRAMS = {
 }
 SQL_JOIN = "SELECT courses.title FROM courses JOIN lessons USING (course_id);"
 SQL_DISTINCT = "SELECT DISTINCT courses.title FROM courses JOIN lessons USING (course_id);"
+
+CAPACITY_ACCOUNTS = 50
+CAPACITY_READERS = 10
 
 
 @pytest.fixture
@@ -100,6 +107,76 @@ def _check_private(submission: ITCodeSubmission, hidden: str) -> None:
     for phase in (submission.compilation, submission.execution):
         if phase is not None:
             asserts.equal(bool(phase.stdout or phase.stderr), False, "Подробный вывод фазы не опубликован")
+
+
+def _capacity_reads(actors: list[AuthContext]) -> list[float]:
+    client = GraphQLClient(timeout=5)
+    client.session.trust_env = False
+    api = Gateway(client)
+    elapsed = []
+    with client.session:
+        for actor in actors:
+            start = perf_counter_ns()
+            if api.current_user_id(actor) != actor.user_id:
+                raise AssertionError("Профиль не принадлежит тестовому аккаунту")
+            elapsed.append((perf_counter_ns() - start) / 1e6)
+    return elapsed
+
+
+def _capacity_grade(actor: AuthContext, task: Task, language: ProgrammingLanguage) -> float:
+    client = GraphQLClient(timeout=5)
+    client.session.trust_env = False
+    api = Gateway(client)
+    with client.session:
+        start = perf_counter_ns()
+        submitted = api.submit_source(actor, task, PROGRAMS[language]["echo"], language=language, run_mode="graded")
+        result = _wait(api, actor, submitted)
+        if result.verdict != "accepted" or result.runMode != "graded" or result.tests:
+            raise AssertionError("Контрольная посылка не прошла закрытую проверку")
+        return (perf_counter_ns() - start) / 1e6
+
+
+@pytest.mark.skipif(os.getenv("GRADED_CAPACITY") != "1", reason="Use run_graded_e2e.py --capacity")
+@pytest.mark.timeout(360)
+def test_bounded_capacity(scenario_data, publish_programming_task):
+    evidence = Path("/evidence")
+    if os.getenv("BASE_URL") != "http://api-gateway:8081" or not evidence.is_dir():
+        raise RuntimeError("Capacity scenario requires the graded Compose stack")
+
+    actors = [scenario_data.user() for _ in range(CAPACITY_ACCOUNTS)]
+    languages: tuple[ProgrammingLanguage, ...] = ("python", "go")
+    tasks = []
+    for language in languages:
+        hidden = f"fixture-private-suite-{generate.uuid4()}\n"
+        tasks.append(publish_programming_task(
+            f"Capacity {language}", "Повторите входную строку.", language,
+            [
+                {"id": "suite-sample", "input": PUBLIC_INPUT, "output": PUBLIC_INPUT, "hidden": False},
+                {"id": "suite-private", "input": hidden, "output": hidden, "hidden": True},
+            ],
+            PROGRAMS[language]["echo"],
+        ))
+
+    start = perf_counter_ns()
+    with ThreadPoolExecutor(max_workers=CAPACITY_READERS + len(languages)) as pool:
+        jobs = {
+            language: pool.submit(_capacity_grade, actor, task, language)
+            for actor, task, language in zip(actors[:len(languages)], tasks, languages, strict=True)
+        }
+        reads = [pool.submit(_capacity_reads, actors[i::CAPACITY_READERS]) for i in range(CAPACITY_READERS)]
+        latencies = sorted(value for read in reads for value in read.result())
+        verdicts = {language: round(job.result(), 1) for language, job in jobs.items()}
+    if len(latencies) != CAPACITY_ACCOUNTS:
+        raise AssertionError("Прогон не собрал все замеры чтения")
+    result = {
+        "accounts": CAPACITY_ACCOUNTS,
+        "read_parallelism": CAPACITY_READERS,
+        "reads": len(latencies),
+        "api_p95_ms": round(latencies[(95 * len(latencies) - 1) // 100], 1),
+        "graded_verdict_ms": verdicts,
+        "workload_ms": round((perf_counter_ns() - start) / 1e6, 1),
+    }
+    (evidence / "capacity.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
 
 @pytest.mark.parametrize("language", ["python", "go"])
