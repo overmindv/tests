@@ -185,14 +185,24 @@ def test_bounded_capacity(scenario_data, publish_programming_task):
     (evidence / "capacity.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
 
-def _wait_broker_marker(evidence: Path, marker: str, timeout: int) -> None:
-    failed = evidence / "broker-recovery.failed"
+def _wait_recovery_marker(evidence: Path, target: str, phase: str, timeout: int) -> None:
+    failed = evidence / f"{target}-recovery.failed"
     asserts.wait(
-        lambda: (evidence / marker).is_file() or failed.is_file(),
-        timeout=timeout, interval=0.2, message="Не дождались нужной фазы перезапуска Kafka",
+        lambda: (evidence / f"{target}-{phase}").is_file() or failed.is_file(),
+        timeout=timeout, interval=0.2, message=f"Не дождались фазы {target}-{phase}",
     )
     if failed.is_file():
-        raise RuntimeError("Хост не завершил управляемый перезапуск Kafka")
+        raise RuntimeError(f"Хост не завершил перезапуск {target}")
+
+
+def _check_recovery_history(api, actor, task: Task, expected_ids: set[str]) -> None:
+    page = api.my_code_submissions(actor, task.id, limit=10)
+    asserts.equal(len(page.items), len(expected_ids), "В истории нет лишних записей")
+    asserts.equal({item.id for item in page.items}, expected_ids, "Контрольные посылки остались в истории")
+    asserts.is_true(
+        all(item.status == "completed" and item.verdict == "accepted" for item in page.items),
+        "В истории сохранены итоговые вердикты",
+    )
 
 
 @pytest.mark.skipif(os.getenv("GRADED_BROKER_RECOVERY") != "1", reason="Use run_graded_e2e.py --broker-recovery")
@@ -205,7 +215,7 @@ def test_broker_recovery_keeps_accepted_submission(api, regular_user, publish_pr
     asserts.equal(control.verdict, "accepted", "Контрольная посылка выполнена до перезапуска")
 
     (evidence / "broker-stop.request").touch(exist_ok=False)
-    _wait_broker_marker(evidence, "broker-stopped", 45)
+    _wait_recovery_marker(evidence, "broker", "stopped", 45)
     start = perf_counter_ns()
     key = generate.uuid4()
     queued = api.submit_source(regular_user, task, source, run_mode="graded", idempotency_key=key)
@@ -215,23 +225,84 @@ def test_broker_recovery_keeps_accepted_submission(api, regular_user, publish_pr
     asserts.equal(reread.status, "queued", "Принятая посылка доступна, пока Kafka остановлена")
     if queued.id == control.id:
         raise AssertionError("Новая посылка совпала с контрольной")
-    (evidence / "broker-queue.confirmed").touch(exist_ok=False)
+    (evidence / "broker-probe.confirmed").touch(exist_ok=False)
 
-    _wait_broker_marker(evidence, "broker-ready", 85)
+    _wait_recovery_marker(evidence, "broker", "ready", 85)
     recovered = _wait(api, regular_user, queued)
     elapsed = (perf_counter_ns() - start) / 1e6
     asserts.equal(recovered.verdict, "accepted", "Посылка выполнена после запуска Kafka")
     assert recovered.runMode == "graded" and not recovered.tests
-    page = api.my_code_submissions(regular_user, task.id, limit=10)
-    if (
-        len(page.items) != 2
-        or {item.id for item in page.items} != {control.id, queued.id}
-        or any(item.status != "completed" or item.verdict != "accepted" for item in page.items)
-    ):
-        raise AssertionError("Контрольные посылки потерялись или задвоились")
+    _check_recovery_history(api, regular_user, task, {control.id, queued.id})
     result = {"confirmed_during_outage": 1, "observed_lost": 0, "observed_duplicates": 0,
               "submit_to_observed_verdict_ms": round(elapsed, 1)}
     (evidence / "broker-recovery.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+
+
+def _db_unavailable(error: HttpError) -> bool:
+    errors = (error.response or {}).get("errors", [])
+    return len(errors) == 1 and errors[0]["extensions"]["code"] in {
+        "INTERNAL", "INTERNAL_ERROR", "INTERNAL_SERVER_ERROR", "SERVICE_UNAVAILABLE",
+    }
+
+
+@pytest.mark.skipif(os.getenv("GRADED_DB_RECOVERY") != "1", reason="Use run_graded_e2e.py --db-recovery")
+@pytest.mark.timeout(360)
+def test_db_recovery_preserves_submission_history(api, regular_user, publish_programming_task):
+    evidence = _isolated_evidence()
+    task = _publish_echo_task(publish_programming_task, "Tasks DB restart", "python")
+    source = PROGRAMS["python"]["echo"]
+    control_key = generate.uuid4()
+    new_key = generate.uuid4()
+
+    with report.step("Проверить посылку до остановки БД"):
+        control = _wait(api, regular_user, api.submit_source(
+            regular_user, task, source, run_mode="graded", idempotency_key=control_key,
+        ))
+        asserts.equal(control.verdict, "accepted", "Контрольная посылка выполнена")
+
+    with report.step("API не подтверждает запись при остановленной БД"):
+        (evidence / "db-stop.request").touch(exist_ok=False)
+        _wait_recovery_marker(evidence, "db", "stopped", 45)
+        start = perf_counter_ns()
+        with pytest.raises(HttpError) as exc:
+            api.submit_source(regular_user, task, source, run_mode="graded", idempotency_key=new_key)
+        asserts.is_true(_db_unavailable(exc.value), "API вернул техническую ошибку")
+        (evidence / "db-probe.confirmed").touch(exist_ok=False)
+
+    def read_control():
+        try:
+            return api.get_code_submission(regular_user, control.id, include_run_mode=True)
+        except HttpError as error:
+            if not _db_unavailable(error):
+                raise
+            return None
+
+    with report.step("После запуска БД чтение и ключ идемпотентности сохранились"):
+        _wait_recovery_marker(evidence, "db", "ready", 85)
+        reread = asserts.wait(read_control, timeout=30, interval=0.5, message="Посылка снова доступна")
+        read_ms = (perf_counter_ns() - start) / 1e6
+        asserts.equal(reread.id, control.id, "ID посылки сохранился")
+        asserts.equal(reread.verdict, "accepted", "Вердикт сохранился")
+        asserts.equal(reread.status, "completed", "Статус посылки сохранился")
+        repeated = api.submit_source(regular_user, task, source, run_mode="graded", idempotency_key=control_key)
+        asserts.equal(repeated.id, control.id, "Повтор старого запроса вернул тот же ID")
+        _check_recovery_history(api, regular_user, task, {control.id})
+
+    with report.step("Повторить отклоненную отправку после запуска БД"):
+        recovered = _wait(api, regular_user, api.submit_source(
+            regular_user, task, source, run_mode="graded", idempotency_key=new_key,
+        ))
+        asserts.not_equal(recovered.id, control.id, "Новая посылка получила собственный ID")
+        _check_recovery_history(api, regular_user, task, {control.id, recovered.id})
+
+    result = {
+        "writes_rejected_during_outage": 1,
+        "observed_lost": 0,
+        "observed_duplicates": 0,
+        "outage_probe_to_read_ms": round(read_ms, 1),
+        "outage_probe_to_observed_verdict_ms": round((perf_counter_ns() - start) / 1e6, 1),
+    }
+    (evidence / "db-recovery.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
 
 @pytest.mark.parametrize("language", ["python", "go"])
