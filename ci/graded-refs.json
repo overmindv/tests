@@ -4,5 +4,6 @@
   {"repository": "users", "revision": "da32a0c01ee04ac02ea46564daabd8a63ba3c7e2"},
   {"repository": "entities", "revision": "f3945806f113decf42d1b6dacc8e07acde7b7b03"},
   {"repository": "recommendations", "revision": "f81a66dcbec663ace23e285284b1e7d9373e396d"},
+  {"repository": "media", "revision": "0e9a6fffb9b3dcaafa3ac0bc1c00ec16a41e84be"},
   {"repository": "sandbox", "revision": "43497d87849e7d87f139d8b9f827f83490cfddb6"}
 ]

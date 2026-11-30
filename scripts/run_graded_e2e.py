@@ -27,13 +27,20 @@ SERVICE_IMAGES = {
     "USERS": ("users", "users", "Dockerfile"),
     "ENTITIES": ("entities", "entities", "Dockerfile"),
     "RECOMMENDATIONS": ("recommendations", "recommendations", "Dockerfile"),
+    "MEDIA": ("media", "media", "Dockerfile"),
     "WORKER": ("worker", "sandbox", "deployments/docker/Dockerfile.worker"),
     "JUDGE": ("judge", "sandbox", "deployments/docker/Dockerfile.gojudge-runtime"),
 }
 _JUDGES = {"gojudge", "gojudge-compiler"}
-_SANDBOX_CONFIGS = {
-    "sandbox-graded": "/etc/sandbox-graded.yaml",
-    "sandbox-graded-languages": "/etc/sandbox-graded-languages.yaml",
+_INLINE_CONFIGS = {
+    "sandbox": {
+        "sandbox-graded": "/etc/sandbox-graded.yaml",
+        "sandbox-graded-languages": "/etc/sandbox-graded-languages.yaml",
+    },
+    "clamav": {
+        "media-clamd-conf": "/fixture/clamd.conf",
+        "media-clamd-signature": "/fixture/fixture.ndb",
+    },
 }
 
 
@@ -113,8 +120,9 @@ def validate_stack(model: dict[str, Any], evidence: Path) -> None:
         raise RuntimeError("Graded E2E networks must be private to the project")
     if model.get("volumes"):
         raise RuntimeError("Graded E2E cannot use persistent volumes")
+    allowed_configs = {source for mounts in _INLINE_CONFIGS.values() for source in mounts}
     for name, source in model.get("configs", {}).items():
-        if name not in _SANDBOX_CONFIGS or not source.get("content") or set(source) - {"name", "content"}:
+        if name not in allowed_configs or not source.get("content") or set(source) - {"name", "content"}:
             raise RuntimeError("Graded E2E config must be inline")
     for name, service in model["services"].items():
         if "RECOMMENDATIONS_SERVICE_TOKEN" in (service.get("environment") or {}) and name not in {
@@ -137,10 +145,8 @@ def validate_stack(model: dict[str, Any], evidence: Path) -> None:
         elif service.get("privileged"):
             raise RuntimeError(f"Only the judge can be privileged, not {name}")
         for source in service.get("configs", ()):
-            if (
-                name != "sandbox"
-                or _SANDBOX_CONFIGS.get(source["source"]) != source["target"]
-            ):
+            expected = _INLINE_CONFIGS.get(name, {}).get(source["source"])
+            if expected is None or expected != source.get("target"):
                 raise RuntimeError(f"Unexpected config mount in graded E2E service {name}")
         for mount in service.get("volumes", ()):
             if not (
@@ -192,14 +198,19 @@ def main() -> int:
             "TASK_HUNTER_INGEST_TOKEN",
             "MEDIA_TOKEN",
             "MEDIA_USERS_TOKEN",
+            "MEDIA_PASSWORD",
+            "MEDIA_S3_SECRET",
             "FEED_TOKEN",
         )
     }
     credentials["GRADED_ADMIN_PASSWORD"] = "Aa9!" + secrets.token_urlsafe(24)
+    scanner_fixtures = run_dir / "media/internal/worker/testdata"
     env = {
         **os.environ,
         **images,
         "GRADED_LANGUAGES_MANIFEST": sqlite_manifest(run_dir / "sandbox/configs/languages.yaml"),
+        "GRADED_MEDIA_CLAMD_CONF": (scanner_fixtures / "clamd.conf").read_text(encoding="utf-8"),
+        "GRADED_MEDIA_CLAMD_SIGNATURE": (scanner_fixtures / "fixture.ndb").read_text(encoding="utf-8"),
         **credentials,
         "GRADED_EVIDENCE_DIR": str(evidence),
     }

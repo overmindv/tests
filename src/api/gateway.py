@@ -15,6 +15,7 @@ from src import generate, report
 from src.api.graphql_client import GraphQLClient
 from src.api.learning import LearningGateway, PracticePlan
 from src.api.materials import MaterialGateway
+from src.api.media import MediaGateway
 from src.configuration import config
 
 # ------------------------------- Модели ответов -------------------------------
@@ -251,6 +252,7 @@ class Gateway:
         self.gql = client or GraphQLClient()
         self.learning = LearningGateway(self.gql)
         self.materials = MaterialGateway(self.gql)
+        self.media = MediaGateway(self.gql)
 
     # ----------------------------------- Auth ---------------------------------
     def register(self, email: str, password: str, username: str) -> AuthContext:

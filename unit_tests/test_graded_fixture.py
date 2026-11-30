@@ -111,6 +111,16 @@ def test_sqlite_manifest_enables_only_sqlite_in_a_copy(tmp_path):
     assert actual == original
 
 
+def test_clamav_fixture_mount_stays_on_scanner(model, tmp_path):
+    mount = {"source": "media-clamd-conf", "target": "/fixture/clamd.conf"}
+    model["configs"] = {mount["source"]: {"content": "Foreground yes"}}
+    model["services"]["clamav"] = {"configs": [mount]}
+    validate_stack(model, tmp_path)
+    model["services"]["sandbox"] = model["services"].pop("clamav")
+    with pytest.raises(RuntimeError, match="Unexpected config mount"):
+        validate_stack(model, tmp_path)
+
+
 def test_suite_is_not_published_outside_grading_stack(monkeypatch):
     monkeypatch.setenv("GRADED_E2E", "1")
     monkeypatch.setattr(suite_fixture.config, "BASE_URL", "https://example.test")
