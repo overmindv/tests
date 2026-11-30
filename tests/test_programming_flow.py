@@ -510,6 +510,11 @@ def test_samples_and_graded_on_the_real_judge(api, regular_user, publish_program
         for item in page.items:
             if item.id != sample.id:
                 _check_private(item, hidden)
+    if os.environ.get("GRADED_KAFKA_TLS") == "1":
+        evidence = _isolated_evidence()
+        (evidence / f"kafka-outcomes-{language}.json").write_text(json.dumps([
+            {"submission_id": item.id, "verdict": item.verdict} for item in results
+        ]), encoding="utf-8")
 
 
 def test_sqlite_graded_join(api, regular_user, scenario_data, publish_programming_task):
