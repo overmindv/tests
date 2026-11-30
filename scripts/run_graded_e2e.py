@@ -16,10 +16,12 @@ from typing import Any
 import yaml
 
 if __package__:
+    from .broker_recovery import broker_recovery
     from .capacity_resources import sample_resources
     from .check_evidence import verify_evidence
     from .checked_output import run_checked_output
 else:
+    from broker_recovery import broker_recovery
     from capacity_resources import sample_resources
     from check_evidence import verify_evidence
     from checked_output import run_checked_output
@@ -171,7 +173,9 @@ def validate_stack(model: dict[str, Any], evidence: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run graded submissions on an isolated local stack")
     parser.add_argument("--workspace", type=Path, default=ROOT.parent, help="Directory with Overmindv Git clones")
-    parser.add_argument("--capacity", action="store_true", help="Run the bounded workload instead of the default scenarios")
+    workload = parser.add_mutually_exclusive_group()
+    workload.add_argument("--capacity", action="store_true", help="Run the bounded workload instead of the default scenarios")
+    workload.add_argument("--broker-recovery", action="store_true", help="Restart Kafka in the isolated graded stack")
     parser.add_argument(
         "--subnets", type=IPv4Network, nargs=2, metavar=("DEFAULT", "JUDGE"),
         help="Set private IPv4 subnets if Docker's default address pools are exhausted",
@@ -257,23 +261,34 @@ def main() -> int:
         secrets_to_check = list(credentials.values())
         command = [*compose, "run", "--build", "--rm", "-T"]
         resources = evidence / "capacity-resources.json"
+        monitor = nullcontext()
+        additional = []
         if args.capacity:
+            monitor = sample_resources(project, resources)
+            additional = [evidence / "capacity.json", resources]
             command.extend((
                 "-e", "GRADED_CAPACITY=1", "test", "python", "-m", "pytest", "--tb=short",
                 "tests/test_programming_flow.py::test_bounded_capacity",
             ))
+            print("Running graded capacity workload", flush=True)
+        elif args.broker_recovery:
+            monitor = broker_recovery(project, evidence)
+            additional = [evidence / "broker-recovery.json", evidence / "broker-recovery-control.json"]
+            command.extend((
+                "-e", "GRADED_BROKER_RECOVERY=1", "test", "python", "-m", "pytest", "--tb=short",
+                "tests/test_programming_flow.py::test_broker_recovery_keeps_accepted_submission",
+            ))
+            print("Running graded broker recovery", flush=True)
         else:
             command.append("test")
-        print("Running graded capacity workload" if args.capacity else "Running graded scenarios", flush=True)
-        with sample_resources(project, resources) if args.capacity else nullcontext():
+            print("Running graded scenarios", flush=True)
+        with monitor:
             result = run_checked_output(command, env=env, secrets=secrets_to_check)
-        artifacts = [evidence / "allure"]
-        if args.capacity:
-            timings = evidence / "capacity.json"
-            if result == 0 and (not timings.is_file() or not json.loads(resources.read_text(encoding="utf-8"))["services"]):
-                raise RuntimeError("Capacity scenario did not produce timing and resource measurements")
-            artifacts.extend(path for path in (timings, resources) if path.is_file())
-        verify_evidence(artifacts, secrets_to_check)
+        if result == 0 and any(not path.is_file() for path in additional):
+            raise RuntimeError("Graded scenario did not produce its measurements")
+        if args.capacity and result == 0 and not json.loads(resources.read_text(encoding="utf-8"))["services"]:
+            raise RuntimeError("Capacity scenario did not produce resource measurements")
+        verify_evidence([evidence / "allure", *(path for path in additional if path.is_file())], secrets_to_check)
         return result
     finally:
         subprocess.run([*compose, "stop"], check=True, env=env)
