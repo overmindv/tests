@@ -19,11 +19,27 @@ if __package__:
     from .capacity_resources import sample_resources
     from .check_evidence import verify_evidence
     from .checked_output import run_checked_output
+    from .graded_release import (
+        load_release,
+        observe_images,
+        prepare_images,
+        service_overrides,
+        validate_release_stack,
+        verify_scenarios,
+    )
     from .restart_recovery import BACKLOG_BURST, DISK_MIB, DISK_MOUNT, restart_recovery
 else:
     from capacity_resources import sample_resources
     from check_evidence import verify_evidence
     from checked_output import run_checked_output
+    from graded_release import (
+        load_release,
+        observe_images,
+        prepare_images,
+        service_overrides,
+        validate_release_stack,
+        verify_scenarios,
+    )
     from restart_recovery import BACKLOG_BURST, DISK_MIB, DISK_MOUNT, restart_recovery
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,29 +81,33 @@ def require_local_docker() -> None:
         raise SystemExit("Graded E2E requires Linux containers")
 
 
+def archive_source(workspace: Path, run_dir: Path, repo: str, sha: str, *paths: str) -> None:
+    if not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha):
+        raise SystemExit(f"Expected a full Git SHA for {repo}")
+    source = workspace / repo
+    remote = output("git", "-C", str(source), "remote", "get-url", "origin")
+    if remote.removesuffix(".git") not in (
+        f"https://github.com/overmindv/{repo}",
+        f"git@github.com:overmindv/{repo}",
+    ):
+        raise SystemExit(f"Expected overmindv/{repo} in {source}")
+    subprocess.run(["git", "-C", str(source), "merge-base", "--is-ancestor", sha, "origin/main"], check=True)
+    archive = run_dir / f"{repo}.tar"
+    subprocess.run(
+        ["git", "-C", str(source), "-c", "core.autocrlf=false", "archive", "-o", str(archive), sha, *paths],
+        check=True,
+    )
+    with tarfile.open(archive) as snapshot:
+        snapshot.extractall(run_dir / repo, filter="data")
+
+
 def build_images(workspace: Path, run_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
     entries = json.loads((ROOT / "ci/graded-refs.json").read_text(encoding="utf-8"))
     refs = {item["repository"]: item["revision"] for item in entries}
     if len(entries) != len(refs) or set(refs) != {repo for _, repo, _ in SERVICE_IMAGES.values()}:
         raise SystemExit("graded-refs.json does not match the service list")
     for repo, sha in refs.items():
-        if not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha):
-            raise SystemExit(f"Expected a full Git SHA for {repo}")
-        source = workspace / repo
-        remote = output("git", "-C", str(source), "remote", "get-url", "origin")
-        if remote.removesuffix(".git") not in (
-            f"https://github.com/overmindv/{repo}",
-            f"git@github.com:overmindv/{repo}",
-        ):
-            raise SystemExit(f"Expected overmindv/{repo} in {source}")
-        subprocess.run(["git", "-C", str(source), "merge-base", "--is-ancestor", sha, "origin/main"], check=True)
-        archive = run_dir / f"{repo}.tar"
-        subprocess.run(
-            ["git", "-C", str(source), "-c", "core.autocrlf=false", "archive", "-o", str(archive), sha],
-            check=True,
-        )
-        with tarfile.open(archive) as snapshot:
-            snapshot.extractall(run_dir / repo, filter="data")
+        archive_source(workspace, run_dir, repo, sha)
     images = {}
     for variable, (name, repo, dockerfile) in SERVICE_IMAGES.items():
         sha = refs[repo]
@@ -173,6 +193,7 @@ def validate_stack(model: dict[str, Any], evidence: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run graded submissions on an isolated local stack")
     parser.add_argument("--workspace", type=Path, default=ROOT.parent, help="Directory with Overmindv Git clones")
+    parser.add_argument("--release-manifest", type=Path, help="Use published candidate images instead of building services")
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument("--capacity", action="store_true", help="Run the bounded workload instead of the default scenarios")
     workload.add_argument("--broker-recovery", action="store_true", help="Restart Kafka in the isolated graded stack")
@@ -184,6 +205,8 @@ def main() -> int:
         help="Set private IPv4 subnets if Docker's default address pools are exhausted",
     )
     args = parser.parse_args()
+    if args.release_manifest and (args.broker_recovery or args.db_recovery or args.backlog or args.disk_recovery):
+        parser.error("--release-manifest supports the Python/Go suite and --capacity")
     if args.subnets is not None:
         default, judge = args.subnets
         private = [IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
@@ -194,7 +217,25 @@ def main() -> int:
     evidence = run_dir / "evidence"
     evidence.mkdir()
     print(f"Evidence: {evidence}", flush=True)
-    refs, images = build_images(args.workspace.resolve(), run_dir)
+    workspace = args.workspace.resolve()
+    release = load_release(args.release_manifest) if args.release_manifest else None
+    release_services = service_overrides(release) if release else {}
+    languages_path = run_dir / "sandbox/configs/languages.yaml"
+    if release:
+        refs = release.sources
+        archive_source(workspace, run_dir, "sandbox", refs["sandbox"], "configs/languages.yaml")
+        archive_source(
+            workspace, run_dir, "media", refs["media"],
+            "internal/worker/testdata/clamd.conf", "internal/worker/testdata/fixture.ndb",
+        )
+        images = {
+            f"GRADED_{variable}_IMAGE": release.reference("gojudge" if variable == "JUDGE" else repo)
+            for variable, (_, repo, _) in SERVICE_IMAGES.items()
+        }
+        languages = languages_path.read_text(encoding="utf-8")
+    else:
+        refs, images = build_images(workspace, run_dir)
+        languages = sqlite_manifest(languages_path)
     (evidence / "images.json").write_text(json.dumps({"sources": refs, "images": images}, indent=2), encoding="utf-8")
     env_file = run_dir / "compose.env"
     env_file.touch()
@@ -227,7 +268,7 @@ def main() -> int:
     env = {
         **os.environ,
         **images,
-        "GRADED_LANGUAGES_MANIFEST": sqlite_manifest(run_dir / "sandbox/configs/languages.yaml"),
+        "GRADED_LANGUAGES_MANIFEST": languages,
         "GRADED_MEDIA_CLAMD_CONF": (scanner_fixtures / "clamd.conf").read_text(encoding="utf-8"),
         "GRADED_MEDIA_CLAMD_SIGNATURE": (scanner_fixtures / "fixture.ndb").read_text(encoding="utf-8"),
         **credentials,
@@ -246,14 +287,14 @@ def main() -> int:
         "-f",
         str(ROOT / "ci/graded.compose.yml"),
     ]
-    overrides = {}
+    overrides = {"services": {name: spec.copy() for name, spec in release_services.items()}} if release else {}
     if args.subnets is not None:
         overrides["networks"] = {
             name: {"ipam": {"config": [{"subnet": str(subnet)}]}}
             for name, subnet in zip(("default", "judge"), args.subnets, strict=True)
         }
     if args.capacity or args.backlog:
-        overrides["services"] = {"sandbox": {"environment": {"SANDBOX_MAX_IN_FLIGHT": "2"}}}
+        overrides.setdefault("services", {}).setdefault("sandbox", {})["environment"] = {"SANDBOX_MAX_IN_FLIGHT": "2"}
     if args.db_recovery:
         # Keep data across restarts of this test container instead of using its default tmpfs.
         overrides["services"] = {"tasks-db": {"environment": {"PGDATA": "/var/lib/postgresql/graded-recovery"}}}
@@ -266,19 +307,28 @@ def main() -> int:
         compose.extend(("-f", str(override)))
     model = json.loads(subprocess.check_output([*compose, "--profile", "test", "config", "--format", "json"], env=env))
     validate_stack(model, evidence)
+    if release:
+        validate_release_stack(model["services"], release_services)
+        tests_commit = output("git", "-C", str(ROOT), "rev-parse", "HEAD")
+        tests_dirty = bool(output("git", "-C", str(ROOT), "status", "--porcelain"))
+        expected_images = prepare_images(release)
     try:
         secrets_to_check = list(credentials.values())
         command = [*compose, "run", "--build", "--rm", "-T"]
         resources = evidence / "capacity-resources.json"
         monitor = nullcontext()
         additional = []
+        release_cases = ()
+        junit = evidence / "release-junit.xml"
+        junit_args = ("--junitxml=/evidence/release-junit.xml",) if release else ()
         if args.capacity:
             monitor = sample_resources(project, resources)
             additional = [evidence / "capacity.json", resources]
             command.extend((
-                "-e", "GRADED_CAPACITY=1", "test", "python", "-m", "pytest", "--tb=short",
+                "-e", "GRADED_CAPACITY=1", "test", "python", "-m", "pytest", "--tb=short", *junit_args,
                 "tests/test_programming_flow.py::test_bounded_capacity",
             ))
+            release_cases = ("test_bounded_capacity",)
             print("Running graded capacity workload", flush=True)
         elif args.broker_recovery or args.db_recovery or args.backlog or args.disk_recovery:
             if args.backlog:
@@ -298,6 +348,13 @@ def main() -> int:
                 f"tests/test_programming_flow.py::{test}",
             ))
             print(f"Running graded {target} recovery", flush=True)
+        elif release:
+            release_cases = tuple(f"test_samples_and_graded_on_the_real_judge[{lang}]" for lang in ("python", "go"))
+            command.extend((
+                "test", "python", "-m", "pytest", "--tb=short", *junit_args,
+                *(f"tests/test_programming_flow.py::{case}" for case in release_cases),
+            ))
+            print("Running Python and Go on published release images", flush=True)
         else:
             command.append("test")
             print("Running graded scenarios", flush=True)
@@ -307,7 +364,21 @@ def main() -> int:
             raise RuntimeError("Graded scenario did not produce its measurements")
         if args.capacity and result == 0 and not json.loads(resources.read_text(encoding="utf-8"))["services"]:
             raise RuntimeError("Capacity scenario did not produce resource measurements")
+        if release and junit.is_file():
+            additional.append(junit)
         verify_evidence([evidence / "allure", *(path for path in additional if path.is_file())], secrets_to_check)
+        if release and result == 0:
+            verify_scenarios(junit, release_cases)
+            observed = observe_images(project, expected_images)
+            receipt = {
+                "manifest_sha256": release.manifest_sha,
+                "sources": refs,
+                "tests_commit": tests_commit,
+                "tests_dirty": tests_dirty,
+                "scenarios": release_cases,
+                "containers": observed,
+            }
+            (evidence / "observed-release.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
         return result
     finally:
         subprocess.run([*compose, "stop"], check=True, env=env)
