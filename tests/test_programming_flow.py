@@ -305,6 +305,57 @@ def test_db_recovery_preserves_submission_history(api, regular_user, publish_pro
     (evidence / "db-recovery.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
 
+@pytest.mark.skipif(os.getenv("GRADED_WORKER_RECOVERY") != "1", reason="Use run_graded_e2e.py --backlog")
+@pytest.mark.timeout(360)
+def test_worker_recovers_queued_burst(api, regular_user, scenario_data, publish_programming_task):
+    evidence = _isolated_evidence()
+    size = int(os.environ["GRADED_BACKLOG_SIZE"])
+    if not 1 <= size <= 8:
+        raise ValueError("The backlog scenario supports up to eight submissions")
+    actors = [scenario_data.user() for _ in range(size)]
+    task = _publish_echo_task(publish_programming_task, "Sandbox backlog", "python")
+    source = PROGRAMS["python"]["echo"]
+    control = _wait(api, regular_user, api.submit_source(regular_user, task, source, run_mode="graded"))
+    asserts.equal(control.verdict, "accepted", "Контрольная посылка выполнена")
+
+    with report.step("Отправить серию посылок при остановленном воркере"):
+        (evidence / "worker-stop.request").touch(exist_ok=False)
+        _wait_recovery_marker(evidence, "worker", "stopped", 90)
+        submitted = [api.submit_source(actor, task, source, run_mode="graded") for actor in actors]
+        start = perf_counter_ns()
+        owners = {item.id: actor for item, actor in zip(submitted, actors, strict=True)}
+        asserts.equal(len(owners), size, "У каждой посылки свой ID")
+        asserts.is_false(control.id in owners, "Контрольной посылки нет в новой серии")
+        asserts.is_true(all(item.status == "queued" for item in submitted), "Все посылки приняты в очередь")
+        (evidence / "worker-probe.confirmed").touch(exist_ok=False)
+
+    def remaining_completed() -> bool:
+        for submission_id in pending.copy():
+            if current := _completed(api, owners[submission_id], submission_id):
+                asserts.equal(current.verdict, "accepted", "Посылка из очереди выполнена")
+                pending.remove(submission_id)
+        return not pending
+
+    with report.step("После запуска воркера дождаться вердиктов и нулевого lag"):
+        _wait_recovery_marker(evidence, "worker", "ready", 135)
+        pending = set(owners)
+        asserts.wait(remaining_completed, timeout=120, interval=1, message="Все посылки из очереди выполнены")
+        elapsed = (perf_counter_ns() - start) / 1e6
+        _check_recovery_history(api, regular_user, task, {control.id})
+        for submission_id, actor in owners.items():
+            _check_recovery_history(api, actor, task, {submission_id})
+        (evidence / "worker-verdicts.confirmed").touch(exist_ok=False)
+        _wait_recovery_marker(evidence, "worker", "drained", 52)
+
+    result = {
+        "accepted_while_worker_stopped": size,
+        "observed_lost": 0,
+        "observed_duplicates": 0,
+        "burst_accepted_to_observed_verdicts_ms": round(elapsed, 1),
+    }
+    (evidence / "worker-recovery.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+
+
 @pytest.mark.parametrize("language", ["python", "go"])
 def test_samples_and_graded_on_the_real_judge(api, regular_user, publish_programming_task, language):
     program = PROGRAMS[language]

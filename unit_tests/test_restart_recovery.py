@@ -1,3 +1,4 @@
+import json
 from threading import Event
 
 import pytest
@@ -61,3 +62,54 @@ def test_recovery_refuses_an_unknown_target(tmp_path):
         restart_recovery.restart_recovery(PROJECT, tmp_path, "users-db"),
     ):
         pytest.fail("unexpected recovery for a service outside the allowlist")
+
+
+def test_offsets_select_only_the_request_partition():
+    output = """
+GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST CLIENT-ID
+sandbox-code-execution-v1 code-execution.retry.v1 0 1 1 0 - - -
+sandbox-code-execution-v1 code-execution.requests.v1 0 2 10 8 - - -
+"""
+    assert restart_recovery._parse_offsets(output) == (2, 10)
+
+
+def test_uncommitted_offset_is_not_zero_lag():
+    output = "sandbox-code-execution-v1 code-execution.requests.v1 0 - 2 - - - -"
+    assert restart_recovery._parse_offsets(output) is None
+
+
+@pytest.mark.parametrize(("partition", "lag"), [("1", "8"), ("0", "7"), ("0", "-1")])
+def test_offsets_reject_unexpected_partition_or_lag(partition, lag):
+    output = f"sandbox-code-execution-v1 code-execution.requests.v1 {partition} 2 10 {lag} - - -"
+    with pytest.raises(RuntimeError):
+        restart_recovery._parse_offsets(output)
+
+
+def test_worker_recovery_samples_actual_offsets_in_order(tmp_path, monkeypatch):
+    broker = "b" * 64
+    actions = []
+    offsets = iter([(2, 2), (2, 10), (10, 10)])
+
+    def docker(*args, timeout=15):
+        actions.append(args[0])
+        if args[0] == "ps":
+            assert f"label=com.docker.compose.project={PROJECT}" in args
+            return broker if args[-1] == "label=com.docker.compose.service=kafka" else CONTAINER
+        if args[0] == "exec":
+            assert args[1] == broker
+            assert "--describe" in args and "--reset-offsets" not in args
+            committed, end = next(offsets)
+            return f"sandbox-code-execution-v1 code-execution.requests.v1 0 {committed} {end} {end - committed} - - -"
+        assert args[-1] == CONTAINER
+        if args[0] == "inspect":
+            return "healthy" if "start" in actions else "false"
+        return ""
+
+    monkeypatch.setattr(restart_recovery, "_docker", docker)
+    for marker in ("stop.request", "probe.confirmed", "verdicts.confirmed"):
+        (tmp_path / f"worker-{marker}").touch()
+    restart_recovery._recover(PROJECT, tmp_path, Event(), "worker")
+    assert actions == ["ps", "ps", "exec", "stop", "inspect", "exec", "start", "inspect", "exec"]
+    assert (tmp_path / "worker-drained").is_file()
+    evidence = json.loads((tmp_path / "worker-lag.json").read_text(encoding="utf-8"))
+    assert (evidence["before"], evidence["stopped"], evidence["after"]) == (0, 8, 0)
