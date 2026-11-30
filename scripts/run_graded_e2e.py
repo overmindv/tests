@@ -16,15 +16,15 @@ from typing import Any
 import yaml
 
 if __package__:
-    from .broker_recovery import broker_recovery
     from .capacity_resources import sample_resources
     from .check_evidence import verify_evidence
     from .checked_output import run_checked_output
+    from .restart_recovery import restart_recovery
 else:
-    from broker_recovery import broker_recovery
     from capacity_resources import sample_resources
     from check_evidence import verify_evidence
     from checked_output import run_checked_output
+    from restart_recovery import restart_recovery
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_ENDPOINTS = ("unix://", "npipe://")
@@ -176,6 +176,7 @@ def main() -> int:
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument("--capacity", action="store_true", help="Run the bounded workload instead of the default scenarios")
     workload.add_argument("--broker-recovery", action="store_true", help="Restart Kafka in the isolated graded stack")
+    workload.add_argument("--db-recovery", action="store_true", help="Restart the Tasks DB in the isolated graded stack")
     parser.add_argument(
         "--subnets", type=IPv4Network, nargs=2, metavar=("DEFAULT", "JUDGE"),
         help="Set private IPv4 subnets if Docker's default address pools are exhausted",
@@ -251,6 +252,9 @@ def main() -> int:
         }
     if args.capacity:
         overrides["services"] = {"sandbox": {"environment": {"SANDBOX_MAX_IN_FLIGHT": "2"}}}
+    if args.db_recovery:
+        # Keep data across restarts of this test container instead of using its default tmpfs.
+        overrides["services"] = {"tasks-db": {"environment": {"PGDATA": "/var/lib/postgresql/graded-recovery"}}}
     if overrides:
         override = run_dir / "overrides.json"
         override.write_text(json.dumps(overrides), encoding="utf-8")
@@ -271,14 +275,18 @@ def main() -> int:
                 "tests/test_programming_flow.py::test_bounded_capacity",
             ))
             print("Running graded capacity workload", flush=True)
-        elif args.broker_recovery:
-            monitor = broker_recovery(project, evidence)
-            additional = [evidence / "broker-recovery.json", evidence / "broker-recovery-control.json"]
+        elif args.broker_recovery or args.db_recovery:
+            target, test = (
+                ("broker", "test_broker_recovery_keeps_accepted_submission") if args.broker_recovery
+                else ("db", "test_db_recovery_preserves_submission_history")
+            )
+            monitor = restart_recovery(project, evidence, target)
+            additional = [evidence / f"{target}-recovery.json", evidence / f"{target}-recovery-control.json"]
             command.extend((
-                "-e", "GRADED_BROKER_RECOVERY=1", "test", "python", "-m", "pytest", "--tb=short",
-                "tests/test_programming_flow.py::test_broker_recovery_keeps_accepted_submission",
+                "-e", f"GRADED_{target.upper()}_RECOVERY=1", "test", "python", "-m", "pytest", "--tb=short",
+                f"tests/test_programming_flow.py::{test}",
             ))
-            print("Running graded broker recovery", flush=True)
+            print(f"Running graded {target} recovery", flush=True)
         else:
             command.append("test")
             print("Running graded scenarios", flush=True)

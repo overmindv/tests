@@ -95,6 +95,20 @@ def test_legacy_file_submission_omits_mode_from_query_and_variables(gateway_stub
     assert attachments == []
 
 
+@pytest.mark.parametrize("code", ["INTERNAL_ERROR", "INTERNAL_SERVER_ERROR"])
+def test_failed_code_submission_preserves_only_the_public_error_code(gateway_stub, code):
+    api, _, responses, attachments = gateway_stub
+    detail = "fixture database error details"
+    responses.append({"errors": [{"message": detail, "extensions": {"code": code, "detail": detail}}]})
+
+    with pytest.raises(HttpError) as error:
+        api.submit_source(ACTOR, TASK, SOURCE, run_mode="graded")
+
+    assert error.value.response == {"errors": [{"extensions": {"code": code}}]}
+    assert detail not in str(error.value)
+    assert attachments == []
+
+
 @pytest.mark.parametrize("mode", ["samples", "graded"])
 def test_inline_modes_put_source_in_variables_without_reporting_it(gateway_stub, mode):
     api, calls, responses, attachments = gateway_stub
