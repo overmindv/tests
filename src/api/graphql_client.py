@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from uuid import UUID
 
 import requests
 
@@ -56,20 +57,11 @@ class GraphQLClient:
         """
         with report.step("GraphQL: {operation}", operation=operation):
             report.redact({"token": token, "variables": variables})
-            headers = {"Content-Type": "application/json", "Accept": "application/json"}
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-
             payload: dict[str, Any] = {"query": query}
             if variables:
                 payload["variables"] = variables
 
-            response = self.session.post(
-                self.base_url + self.path,
-                json=payload,
-                headers=headers,
-                timeout=self.timeout,
-            )
+            response = self._post_json(payload, token=token)
 
             body = self._safe_json(response)
             if not capture_body:
@@ -87,6 +79,33 @@ class GraphQLClient:
 
             data = check.gql_success_response(body, message=f"Операция {operation}")
         return data or {}
+
+    def _post_json(self, payload: dict[str, Any], *, token: str | None = None) -> requests.Response:
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return self.session.post(self.base_url + self.path, json=payload, headers=headers, timeout=self.timeout)
+
+    def has_neutral_error(self, operation: str, query: str, *, field: str, code: str, message: str) -> bool:
+        """Проверить исходный ответ с одной ошибкой и null data, не сохраняя тело."""
+        with report.step("GraphQL: {operation}", operation=operation):
+            response = self._post_json({"query": query})
+            if response.status_code != 200:
+                return False
+            request_id = response.headers.get("X-Request-ID", "")
+            try:
+                if str(UUID(request_id)) != request_id:
+                    return False
+            except ValueError:
+                return False
+            return self._safe_json(response) == {
+                "data": None,
+                "errors": [{
+                    "message": message,
+                    "path": [field],
+                    "extensions": {"code": code, "request_id": request_id},
+                }],
+            }
 
     @staticmethod
     def _private_data(status_code: int, body: Any) -> dict:

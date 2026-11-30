@@ -6,6 +6,7 @@ from datetime import datetime
 from src.api.graphql_client import GraphQLClient
 
 _ORIGIN = "http://browser-gateway:8081"
+_ME_QUERY = "query CookieMe { me { id } }"
 _ACCESS = "ovm_session"
 _REFRESH = "ovm_refresh"
 _COOKIE_NAMES = {_ACCESS, _REFRESH}
@@ -35,8 +36,13 @@ class CookieSession:
         return data["login"]["user"]["id"]
 
     def current_user_id(self) -> str:
-        data = self._graphql.execute("CookieMe", "query CookieMe { me { id } }", capture_body=False)
+        data = self._graphql.execute("CookieMe", _ME_QUERY, capture_body=False)
         return data["me"]["id"]
+
+    def has_neutral_sign_out_error(self) -> bool:
+        return self._graphql.has_neutral_error(
+            "SignedOutMe", _ME_QUERY, field="me", code="UNAUTHENTICATED", message="Не удалось выполнить действие.",
+        )
 
     def has_http_only_lax_cookies(self) -> bool:
         cookies = tuple(self._graphql.session.cookies)

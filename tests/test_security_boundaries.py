@@ -61,10 +61,10 @@ def test_cookie_session_refresh_and_logout(api, regular_user):
         with report.step("После выхода в клиенте нет сессионных cookie"):
             asserts.is_true(session.logout(), "Gateway подтвердил выход")
             asserts.is_false(session.has_session_cookie(), "Обе cookie очищены")
-            with pytest.raises(HttpError) as denied:
-                session.current_user_id()
-            asserts.equal(denied.value.response, {"errors": [{"extensions": {"code": "UNAUTHENTICATED"}}]},
-                          "Профиль недоступен, ошибка не раскрывает детали")
+            asserts.is_true(
+                session.has_neutral_sign_out_error(),
+                "Gateway не вернул профиль и оставил в исходной ошибке только публичные поля",
+            )
 
     asserts.equal(api.current_user_id(regular_user), regular_user.user_id, "Отдельная сессия не закрылась")
 
