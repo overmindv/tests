@@ -37,6 +37,12 @@ x-media: &media
   environment: &media-env
     DATABASE_URL: postgres://media:${GRADED_MEDIA_PASSWORD}@media-db:5432/media?sslmode=disable
 
+x-content: &content
+  image: ${GRADED_CONTENT_IMAGE:?run scripts/run_graded_e2e.py}
+  pull_policy: never
+  environment: &content-env
+    DATABASE_URL: postgres://content:${GRADED_CONTENT_PASSWORD}@content-db:5432/content?sslmode=disable
+
 x-judge: &judge
   image: ${GRADED_JUDGE_IMAGE:?run scripts/run_graded_e2e.py}
   pull_policy: never
@@ -301,6 +307,33 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
+  content-db:
+    <<: *postgres
+    environment:
+      POSTGRES_USER: content
+      POSTGRES_DB: content
+      POSTGRES_PASSWORD: ${GRADED_CONTENT_PASSWORD}
+  content-migrate:
+    <<: *content
+    command: ["migrate", "--dir", "/app/migrations", "up"]
+    depends_on:
+      content-db: {condition: service_healthy}
+  content:
+    <<: *content
+    environment:
+      <<: *content-env
+      HTTP_ADDR: ":8080"
+      CONTENT_GRPC_SERVICE_TOKEN: ${GRADED_CONTENT_TOKEN}
+      CONTENT_ENTITIES_URL: http://entities:8080
+      KAFKA_ENABLED: "false"
+    depends_on:
+      content-migrate: {condition: service_completed_successfully}
+      entities: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
   gojudge:
     <<: *judge
     command: ["-parallelism", "2", "-file-timeout", "2m", "-no-fallback"]
@@ -358,12 +391,16 @@ services:
       TASK_HUNTER_TOKEN: ${GRADED_TASK_HUNTER_TOKEN}
       MEDIA_URL: http://media:8080
       MEDIA_TOKEN: ${GRADED_MEDIA_TOKEN}
+      CONTENT_GRPC_ADDR: content:9090
+      CONTENT_GRPC_SERVICE_TOKEN: ${GRADED_CONTENT_TOKEN}
+      CONTENT_GRPC_INSECURE: "true"
       FEED_TOKEN: ${GRADED_FEED_TOKEN}
     depends_on:
       users: {condition: service_healthy}
       tasks: {condition: service_healthy}
       recommendations: {condition: service_healthy}
       media: {condition: service_healthy}
+      content: {condition: service_healthy}
   browser-gateway:
     image: ${GRADED_GATEWAY_IMAGE:?run scripts/run_graded_e2e.py}
     pull_policy: never

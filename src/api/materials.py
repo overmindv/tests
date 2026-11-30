@@ -221,6 +221,20 @@ class MaterialGateway:
             Revision,
         )
 
+    def submit_publication(
+        self, actor: AuthContext, *, material_id: str, expected_revision_id: str,
+    ) -> ChangeProposal:
+        payload = self._request(
+            actor,
+            "mutation",
+            "submitMaterialPublication",
+            "($id: ID!, $revision: ID!)",
+            "(id: $id, expectedRevisionId: $revision)",
+            _PROPOSAL,
+            {"id": material_id, "revision": expected_revision_id},
+        )
+        return ChangeProposal.model_validate(payload)
+
     def open_change(
         self,
         actor: AuthContext,

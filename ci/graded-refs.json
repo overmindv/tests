@@ -5,5 +5,6 @@
   {"repository": "entities", "revision": "f3945806f113decf42d1b6dacc8e07acde7b7b03"},
   {"repository": "recommendations", "revision": "f81a66dcbec663ace23e285284b1e7d9373e396d"},
   {"repository": "media", "revision": "0e9a6fffb9b3dcaafa3ac0bc1c00ec16a41e84be"},
+  {"repository": "content", "revision": "3956642d6b7a3cb0f3ea1378a65a15c0ab155616"},
   {"repository": "sandbox", "revision": "43497d87849e7d87f139d8b9f827f83490cfddb6"}
 ]

@@ -30,6 +30,7 @@ SERVICE_IMAGES = {
     "ENTITIES": ("entities", "entities", "Dockerfile"),
     "RECOMMENDATIONS": ("recommendations", "recommendations", "Dockerfile"),
     "MEDIA": ("media", "media", "Dockerfile"),
+    "CONTENT": ("content", "content", "Dockerfile"),
     "WORKER": ("worker", "sandbox", "deployments/docker/Dockerfile.worker"),
     "JUDGE": ("judge", "sandbox", "deployments/docker/Dockerfile.gojudge-runtime"),
 }
@@ -127,10 +128,13 @@ def validate_stack(model: dict[str, Any], evidence: Path) -> None:
         if name not in allowed_configs or not source.get("content") or set(source) - {"name", "content"}:
             raise RuntimeError("Graded E2E config must be inline")
     for name, service in model["services"].items():
-        if "RECOMMENDATIONS_SERVICE_TOKEN" in (service.get("environment") or {}) and name not in {
+        environment = service.get("environment") or {}
+        if "RECOMMENDATIONS_SERVICE_TOKEN" in environment and name not in {
             "recommendations", "api-gateway", "test",
         }:
             raise RuntimeError(f"Unexpected Recommendations credential in {name}")
+        if "CONTENT_GRPC_SERVICE_TOKEN" in environment and name not in {"content", "api-gateway"}:
+            raise RuntimeError(f"Unexpected Content credential in {name}")
         if any(
             service.get(key) for key in ("ports", "container_name", "network_mode", "pid", "ipc", "devices", "cap_add")
         ):
@@ -202,6 +206,8 @@ def main() -> int:
             "MEDIA_USERS_TOKEN",
             "MEDIA_PASSWORD",
             "MEDIA_S3_SECRET",
+            "CONTENT_PASSWORD",
+            "CONTENT_TOKEN",
             "FEED_TOKEN",
         )
     }
