@@ -78,6 +78,16 @@ def test_stack_keeps_recommendations_credential_out_of_sandbox(model, tmp_path):
         validate_stack(model, tmp_path)
 
 
+def test_stack_keeps_content_credential_on_gateway_and_content(model, tmp_path):
+    environment = {"CONTENT_GRPC_SERVICE_TOKEN": "fixture-only"}
+    for name in ("content", "api-gateway"):
+        model["services"][name] = {"environment": environment}
+    validate_stack(model, tmp_path)
+    model["services"]["sandbox"] = {"environment": environment}
+    with pytest.raises(RuntimeError, match="Unexpected Content credential"):
+        validate_stack(model, tmp_path)
+
+
 def test_worker_only_gets_inline_language_manifest(model, tmp_path):
     source = "sandbox-graded-languages"
     model["configs"] = {source: {"content": "schema_version: sandbox.languages.v1"}}

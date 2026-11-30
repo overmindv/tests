@@ -198,6 +198,54 @@ def test_private_attachments_are_listed_and_downloaded_by_owner(api, regular_use
             asserts.is_true(api.media.matches_original(actor, file_id, content), "Байты PDF не изменились")
 
 
+@pytest.mark.skipif(os.getenv("GRADED_E2E") != "1", reason="Нужен изолированный контур Content")
+@allure.title("Автор видит историю ревью, черновики остаются в личных каталогах")
+def test_first_review_keeps_drafts_in_owner_catalog(api, admin, regular_user, scenario_data):
+    author, reader = regular_user, scenario_data.user()
+    topic_id = scenario_data.topic(admin, "Очереди и стеки")
+    private_source = f"# Очереди\n\nfixture-private-draft-{generate.uuid4()}"
+
+    with report.step("Два автора создают собственные черновики"):
+        draft = api.materials.create_draft(
+            author, title="Очереди", slug=f"draft-{generate.uuid4()}", source="# Очереди", topic_ids=[topic_id],
+        )
+        other = api.materials.create_draft(
+            reader, title="Стеки", slug=f"draft-{generate.uuid4()}", source="# Стеки", topic_ids=[topic_id],
+        )
+        if draft.revision is None:
+            pytest.fail("Черновик создан без начальной ревизии")
+        initial = draft.revision
+        saved = api.materials.save_draft(
+            author, material_id=draft.id, expected_revision_id=initial.id, source=private_source,
+        )
+
+    with report.step("Автор листает историю черновика"):
+        latest = api.materials.revisions(author, draft.id, limit=1)
+        asserts.equal([item.id for item in latest.items], [saved.id], "В первой странице новая ревизия")
+        asserts.equal(latest.nextBeforeRevision, saved.number, "Курсор ведет к предыдущей ревизии")
+        older = api.materials.revisions(author, draft.id, limit=1, before=latest.nextBeforeRevision)
+        asserts.equal([item.id for item in older.items], [initial.id], "Во второй странице начальная ревизия")
+        asserts.equal(older.nextBeforeRevision, None, "История закончилась")
+
+    with report.step("Автор отправляет сохраненную ревизию на первое ревью"):
+        proposal = api.materials.submit_publication(author, material_id=draft.id, expected_revision_id=saved.id)
+        own = api.materials.change(author, proposal.id)
+        asserts.equal((own.authorId, own.materialId, own.baseRevisionId, own.status),
+                      (author.user_id, draft.id, saved.id, "open"), "Заявка на ревью привязана к автору и ревизии")
+        asserts.is_true(own.head.source == private_source, "В заявке зафиксирован сохраненный текст")
+        history = api.materials.change_history(author, proposal.id)
+        asserts.equal([(item.id, item.baseRevisionId) for item in history.items],
+                      [(proposal.head.id, saved.id)], "История заявки ссылается на зафиксированную ревизию")
+
+    with report.step("До одобрения каждый видит только свой черновик"):
+        for actor, material in ((author, draft), (reader, other)):
+            listed = api.materials.catalog(actor, topic_id=topic_id)
+            asserts.equal([(item.id, item.authorId, item.status) for item in listed.items],
+                          [(material.id, actor.user_id, "draft")], "В каталоге только свой черновик")
+            published = api.materials.catalog(actor, topic_id=topic_id, status="published")
+            asserts.is_empty(published.items, "В списке опубликованного нет черновиков")
+
+
 @pytest.mark.skipif(
     os.getenv("OVM_E2E_ISOLATED_STACK") != "1",
     reason="Черновики без удаления через Gateway оставляем только в одноразовом стеке",
