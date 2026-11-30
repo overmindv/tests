@@ -165,8 +165,12 @@ def test_saved_plan_retry_and_independent_copy_keep_distinct_tokens_and_request_
     saved = api.learning.save(OWNER, goal=GOAL, minutes=30, session_count=2, request_id="create-request")
     assert saved.id == "plan"
     assert sent(received) == {"goal": GOAL, "minutes": 30, "sessionCount": 2, "requestId": "create-request"}
-    reply({"data": {"myLearningPlans": [SAVED]}})
-    assert api.learning.list_saved(OWNER) == [saved]
+    summary = {key: value for key, value in SAVED.items() if key not in {"materials", "tasks"}}
+    reply({"data": {"myLearningPlans": [summary]}})
+    plans = api.learning.list_saved(OWNER)
+    assert [plan.model_dump() for plan in plans] == [summary]
+    assert "materials" not in received[-1][0]["query"]
+    assert "tasks" not in received[-1][0]["query"]
     assert sent(received) == {}
     reply({"data": {"savedLearningPlan": {**SAVED, "public": True, "isOwner": False, "progressAvailable": False}}})
     shared = api.learning.saved(READER, "plan")

@@ -5,6 +5,7 @@ import allure
 import pytest
 
 from src import asserts, generate, report
+from src.api.saved_plan_fixture import MATERIAL_ID, seed_saved_plan
 from src.http_error import HttpError
 
 pytestmark = pytest.mark.e2e
@@ -84,6 +85,39 @@ def _expect_hidden(read: Callable[[], object], message: str) -> None:
     with pytest.raises(HttpError) as denied:
         read()
     asserts.equal(denied.value.response, {"errors": [{"extensions": {"code": "NOT_FOUND"}}]}, message)
+
+
+@pytest.mark.skipif(os.getenv("GRADED_E2E") != "1", reason="Requires the dedicated graded Compose stack")
+@allure.title("Общая ссылка на учебный план не раскрывает отметки автора")
+def test_saved_plans_keep_owner_progress_private(api, regular_user, scenario_data):
+    author = regular_user
+    reader = scenario_data.user()
+    with report.step("Создаем по одному личному плану для двух студентов"):
+        author_id = seed_saved_plan(author, f"fixture-private-plan-{generate.uuid4()}")
+        reader_id = seed_saved_plan(reader, f"fixture-private-plan-{generate.uuid4()}")
+        for actor, plan_id in ((author, author_id), (reader, reader_id)):
+            plans = api.learning.list_saved(actor)
+            asserts.equal([(p.id, p.isOwner, p.public) for p in plans], [(plan_id, True, False)], "Виден свой план")
+
+    with report.step("Автор отмечает материал пройденным и открывает план по ссылке"):
+        plan = api.learning.saved(author, author_id)
+        completed = api.learning.mark_material(author, plan.id, plan.revision, material_id=MATERIAL_ID, status="DONE")
+        published = api.learning.set_public(author, completed.id, completed.revision, public=True)
+        asserts.is_true(published.public, "Общая ссылка открыта")
+        asserts.equal(published.materials[0].status, "DONE", "Отметка сохранена у автора")
+
+    with report.step("Читатель открывает общую ссылку без прогресса автора"):
+        shared = api.learning.saved(reader, published.id)
+        asserts.equal(shared.id, published.id, "По ссылке открылся опубликованный план")
+        asserts.is_false(shared.isOwner or shared.progressAvailable, "Личный прогресс автора недоступен")
+        asserts.equal([(m.id, m.status) for m in shared.materials], [(MATERIAL_ID, "TODO")], "Шаг без отметки автора")
+        asserts.equal([p.id for p in api.learning.list_saved(reader)], [reader_id], "Чужой план не попал в личный список")
+
+    with report.step("Автор выключает общий доступ"):
+        api.learning.set_public(author, published.id, published.revision, public=False)
+        _expect_hidden(lambda: api.learning.saved(reader, published.id), "Прежняя ссылка больше не открывается")
+        own = api.learning.saved(author, author_id)
+        asserts.equal(own.materials[0].status, "DONE", "В личном плане отметка сохранилась")
 
 
 @pytest.mark.skipif(

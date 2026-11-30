@@ -25,6 +25,12 @@ x-entities: &entities
   environment: &entities-env
     DATABASE_URL: postgres://entities:${GRADED_ENTITIES_PASSWORD}@entities-db:5432/entities?sslmode=disable
 
+x-recommendations: &recommendations
+  image: ${GRADED_RECOMMENDATIONS_IMAGE:?run scripts/run_graded_e2e.py}
+  pull_policy: never
+  environment: &recommendations-env
+    DATABASE_URL: postgres://recommendations:${GRADED_RECOMMENDATIONS_PASSWORD}@recommendations-db:5432/recommendations?sslmode=disable
+
 x-judge: &judge
   image: ${GRADED_JUDGE_IMAGE:?run scripts/run_graded_e2e.py}
   pull_policy: never
@@ -116,6 +122,29 @@ services:
     depends_on:
       entities-migrate: {condition: service_completed_successfully}
       kafka-topics: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  recommendations-db:
+    <<: *postgres
+    environment:
+      POSTGRES_USER: recommendations
+      POSTGRES_DB: recommendations
+      POSTGRES_PASSWORD: ${GRADED_RECOMMENDATIONS_PASSWORD}
+  recommendations-migrate:
+    <<: *recommendations
+    command: ["migrate", "--dir", "/app/migrations", "up"]
+    depends_on:
+      recommendations-db: {condition: service_healthy}
+  recommendations:
+    <<: *recommendations
+    environment:
+      <<: *recommendations-env
+      RECOMMENDATIONS_SERVICE_TOKEN: ${GRADED_RECOMMENDATIONS_SERVICE_TOKEN}
+    depends_on:
+      recommendations-migrate: {condition: service_completed_successfully}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/ready"]
       interval: 2s
@@ -246,12 +275,15 @@ services:
       ENTITIES_URL: http://entities:8080
       ENTITIES_GATEWAY_TOKEN: ${GRADED_ENTITIES_GATEWAY_TOKEN}
       JWT_SECRET: ${GRADED_JWT}
+      RECOMMENDATIONS_URL: http://recommendations:8080
+      RECOMMENDATIONS_SERVICE_TOKEN: ${GRADED_RECOMMENDATIONS_SERVICE_TOKEN}
       TASK_HUNTER_TOKEN: ${GRADED_TASK_HUNTER_TOKEN}
       MEDIA_TOKEN: ${GRADED_MEDIA_TOKEN}
       FEED_TOKEN: ${GRADED_FEED_TOKEN}
     depends_on:
       users: {condition: service_healthy}
       tasks: {condition: service_healthy}
+      recommendations: {condition: service_healthy}
   test:
     profiles: [test]
     build:
@@ -269,6 +301,7 @@ services:
       BASE_URL: http://api-gateway:8081
       BOOTSTRAP_SUPERUSER_EMAIL: grader@example.test
       BOOTSTRAP_SUPERUSER_PASSWORD: ${GRADED_ADMIN_PASSWORD}
+      RECOMMENDATIONS_SERVICE_TOKEN: ${GRADED_RECOMMENDATIONS_SERVICE_TOKEN}
       ALLURE_RESULTS_DIR: /evidence/allure
     volumes:
       - type: bind
@@ -282,6 +315,7 @@ services:
       - --tb=short
       - tests/test_programming_flow.py
       - tests/test_security_boundaries.py::test_logout_revokes_only_current_session
+      - tests/test_security_boundaries.py::test_saved_plans_keep_owner_progress_private
     depends_on:
       api-gateway: {condition: service_started}
       sandbox: {condition: service_healthy}

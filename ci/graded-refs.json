@@ -3,5 +3,6 @@
   {"repository": "tasks", "revision": "9971e899dead6c3c1170b6338583dfe51c884a0d"},
   {"repository": "users", "revision": "da32a0c01ee04ac02ea46564daabd8a63ba3c7e2"},
   {"repository": "entities", "revision": "f3945806f113decf42d1b6dacc8e07acde7b7b03"},
+  {"repository": "recommendations", "revision": "f81a66dcbec663ace23e285284b1e7d9373e396d"},
   {"repository": "sandbox", "revision": "43497d87849e7d87f139d8b9f827f83490cfddb6"}
 ]
