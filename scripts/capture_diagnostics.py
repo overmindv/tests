@@ -4,13 +4,14 @@ from __future__ import annotations
 import argparse
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 from dotenv import dotenv_values
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.check_evidence import verify_evidence
+if __package__:
+    from .check_evidence import verify_diagnostics
+else:
+    from check_evidence import verify_diagnostics
 
 _JWT = re.compile(r'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}')
 
@@ -47,9 +48,9 @@ def main() -> None:
         result = subprocess.run(command, cwd=env_file.parent, text=True, capture_output=True, timeout=45)
         chunks.append(f"Command {' '.join(arguments)}; exit {result.returncode}\n" + result.stdout + result.stderr)
     cleaned = sanitize('\n'.join(chunks), secrets)
+    verify_diagnostics(cleaned, secrets)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(cleaned)
-    verify_evidence([args.output], secrets)
+    args.output.write_text(cleaned, encoding='utf-8')
     print('Saved sanitized bounded service diagnostics')
 
 
