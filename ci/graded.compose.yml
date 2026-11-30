@@ -454,6 +454,7 @@ services:
       - tests/test_security_boundaries.py::test_cookie_session_refresh_and_logout
       - tests/test_security_boundaries.py::test_saved_plans_keep_owner_progress_private
       - tests/test_security_boundaries.py::test_private_attachments_are_listed_and_downloaded_by_owner
+      - tests/test_security_boundaries.py::test_first_review_keeps_drafts_in_owner_catalog
     depends_on:
       api-gateway: {condition: service_started}
       browser-gateway: {condition: service_healthy}

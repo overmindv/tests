@@ -116,6 +116,16 @@ def test_save_draft_and_restore_send_explicit_revision_ids(stub):
     assert attachments == []
 
 
+def test_submit_publication_uses_saved_revision_without_logging_proposal(stub):
+    materials, enqueue, calls, attachments = stub
+    enqueue({"data": {"submitMaterialPublication": PROPOSAL}})
+    proposal = materials.submit_publication(ACTOR, material_id="m1", expected_revision_id="r1")
+    assert proposal.baseRevisionId == "r1"
+    assert arg(calls) == {"id": "m1", "revision": "r1"}
+    assert "expectedRevisionId: $revision" in calls[-1][1]["query"]
+    assert attachments == []
+
+
 def test_proposals_use_proposal_revision_ids_and_dont_fetch_history_bodies(stub):
     materials, enqueue, calls, _ = stub
     enqueue({"data": {"openMaterialChange": PROPOSAL}})
