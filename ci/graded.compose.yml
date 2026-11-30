@@ -364,6 +364,25 @@ services:
       tasks: {condition: service_healthy}
       recommendations: {condition: service_healthy}
       media: {condition: service_healthy}
+  browser-gateway:
+    image: ${GRADED_GATEWAY_IMAGE:?run scripts/run_graded_e2e.py}
+    pull_policy: never
+    environment:
+      APP_ENV: test
+      USERS_GRAPHQL_URL: http://users:8080/query
+      JWT_SECRET: ${GRADED_JWT}
+      TASK_HUNTER_TOKEN: unused
+      MEDIA_TOKEN: unused
+      FEED_TOKEN: unused
+      CORS_ORIGINS: http://browser-gateway:8081
+      SESSION_COOKIE_SECURE: "false"
+    depends_on:
+      users: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/playground"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
   test:
     profiles: [test]
     build:
@@ -399,6 +418,7 @@ services:
       - tests/test_security_boundaries.py::test_private_attachments_are_listed_and_downloaded_by_owner
     depends_on:
       api-gateway: {condition: service_started}
+      browser-gateway: {condition: service_healthy}
       sandbox: {condition: service_healthy}
 
 networks:
