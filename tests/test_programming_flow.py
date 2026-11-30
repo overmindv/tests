@@ -352,19 +352,30 @@ def test_disk_recovery_rolls_back_rejected_submission(api, regular_user, publish
 def test_worker_recovers_queued_burst(api, regular_user, scenario_data, publish_programming_task):
     evidence = _isolated_evidence()
     size = int(os.environ["GRADED_BACKLOG_SIZE"])
-    if not 1 <= size <= 8:
-        raise ValueError("The backlog scenario supports up to eight submissions")
-    actors = [scenario_data.user() for _ in range(size)]
+    per_user = 3
+    if not per_user <= size <= 8:
+        raise ValueError("The backlog scenario needs three to eight accepted submissions")
+    other_actors = [scenario_data.user() for _ in range(size - per_user)]
     task = _publish_echo_task(publish_programming_task, "Sandbox backlog", "python")
     source = PROGRAMS["python"]["echo"]
     control = _wait(api, regular_user, api.submit_source(regular_user, task, source, run_mode="graded"))
     asserts.equal(control.verdict, "accepted", "Контрольная посылка выполнена")
+    retry_key = generate.uuid4()
 
     with report.step("Отправить серию посылок при остановленном воркере"):
         (evidence / "worker-stop.request").touch(exist_ok=False)
         _wait_recovery_marker(evidence, "worker", "stopped", 90)
-        submitted = [api.submit_source(actor, task, source, run_mode="graded") for actor in actors]
+        first = [api.submit_source(regular_user, task, source, run_mode="graded") for _ in range(per_user)]
+        with pytest.raises(HttpError) as rejected:
+            api.submit_source(regular_user, task, source, run_mode="graded", idempotency_key=retry_key)
+        asserts.equal(
+            rejected.value.response, {"errors": [{"extensions": {"code": "RATE_LIMITED"}}]},
+            "Посылка сверх личного лимита отклонена",
+        )
+        submitted = first + [api.submit_source(actor, task, source, run_mode="graded") for actor in other_actors]
         start = perf_counter_ns()
+        actors = [regular_user] * per_user + other_actors
+        first_ids = {item.id for item in first}
         owners = {item.id: actor for item, actor in zip(submitted, actors, strict=True)}
         asserts.equal(len(owners), size, "У каждой посылки свой ID")
         asserts.is_false(control.id in owners, "Контрольной посылки нет в новой серии")
@@ -383,14 +394,27 @@ def test_worker_recovers_queued_burst(api, regular_user, scenario_data, publish_
         pending = set(owners)
         asserts.wait(remaining_completed, timeout=120, interval=1, message="Все посылки из очереди выполнены")
         elapsed = (perf_counter_ns() - start) / 1e6
-        _check_recovery_history(api, regular_user, task, {control.id})
+        history_ids = {control.id} | first_ids
+        _check_recovery_history(api, regular_user, task, history_ids)
         for submission_id, actor in owners.items():
-            _check_recovery_history(api, actor, task, {submission_id})
+            if submission_id not in first_ids:
+                _check_recovery_history(api, actor, task, {submission_id})
         (evidence / "worker-verdicts.confirmed").touch(exist_ok=False)
         _wait_recovery_marker(evidence, "worker", "drained", 52)
 
+    with report.step("Повторить отклоненную отправку после разгрузки очереди"):
+        retry = _wait(api, regular_user, api.submit_source(
+            regular_user, task, source, run_mode="graded", idempotency_key=retry_key,
+        ))
+        asserts.is_false(retry.id in history_ids, "Повтор создал новую посылку")
+        repeated = api.submit_source(regular_user, task, source, run_mode="graded", idempotency_key=retry_key)
+        asserts.equal(repeated.id, retry.id, "Повтор с тем же ключом вернул тот же ID")
+        _check_recovery_history(api, regular_user, task, history_ids | {retry.id})
+
     result = {
         "accepted_while_worker_stopped": size,
+        "rejected_above_per_user_limit": 1,
+        "accepted_after_retry": 1,
         "observed_lost": 0,
         "observed_duplicates": 0,
         "burst_accepted_to_observed_verdicts_ms": round(elapsed, 1),
