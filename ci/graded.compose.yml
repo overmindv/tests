@@ -52,7 +52,16 @@ x-judge: &judge
   shm_size: 256m
   tmpfs: ["/tmp:size=256m", "/w:size=128m"]
   healthcheck:
-    test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5050/version"]
+    test:
+      - CMD
+      - python3
+      - -I
+      - -S
+      - -B
+      - -c
+      - >-
+        import http.client; c = http.client.HTTPConnection("127.0.0.1", 5050, timeout=2);
+        c.request("GET", "/version"); raise SystemExit(c.getresponse().status != 200)
     interval: 2s
     timeout: 3s
     retries: 30
