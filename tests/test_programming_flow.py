@@ -105,7 +105,7 @@ def _check_private(submission: ITCodeSubmission, hidden: str) -> None:
 @pytest.mark.parametrize("language", ["python", "go"])
 def test_samples_and_graded_on_the_real_judge(api, regular_user, publish_programming_task, language):
     program = PROGRAMS[language]
-    hidden = f"private-{generate.uuid4()}"
+    hidden = f"fixture-private-suite-{generate.uuid4()}"
     with report.step("Публикуем версию задачи с открытым и закрытым кейсами"):
         current = publish_programming_task(
             f"Echo {language}",
@@ -193,7 +193,7 @@ def test_samples_and_graded_on_the_real_judge(api, regular_user, publish_program
 
 
 def test_sqlite_graded_join(api, regular_user, publish_programming_task):
-    hidden = f"private-{generate.uuid4()}"
+    hidden = f"fixture-private-suite-{generate.uuid4()}"
     with report.step("Публикуем задачу на JOIN с дублем в закрытом примере"):
         task = publish_programming_task(
             "Уроки по курсам",
