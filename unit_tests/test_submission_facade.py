@@ -95,10 +95,10 @@ def test_legacy_file_submission_omits_mode_from_query_and_variables(gateway_stub
     assert attachments == []
 
 
-@pytest.mark.parametrize("code", ["INTERNAL_ERROR", "INTERNAL_SERVER_ERROR"])
+@pytest.mark.parametrize("code", ["INTERNAL_ERROR", "INTERNAL_SERVER_ERROR", "RATE_LIMITED"])
 def test_failed_code_submission_preserves_only_the_public_error_code(gateway_stub, code):
     api, _, responses, attachments = gateway_stub
-    detail = "fixture database error details"
+    detail = "fixture upstream error details"
     responses.append({"errors": [{"message": detail, "extensions": {"code": code, "detail": detail}}]})
 
     with pytest.raises(HttpError) as error:
