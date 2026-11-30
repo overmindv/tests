@@ -192,7 +192,7 @@ def test_samples_and_graded_on_the_real_judge(api, regular_user, publish_program
                 _check_private(item, hidden)
 
 
-def test_sqlite_graded_join(api, regular_user, publish_programming_task):
+def test_sqlite_graded_join(api, regular_user, scenario_data, publish_programming_task):
     hidden = f"fixture-private-suite-{generate.uuid4()}"
     with report.step("Публикуем задачу на JOIN с дублем в закрытом примере"):
         task = publish_programming_task(
@@ -202,19 +202,35 @@ def test_sqlite_graded_join(api, regular_user, publish_programming_task):
             [_sqlite_case("Sample course", 1, hidden=False), _sqlite_case(hidden, 2, hidden=True)],
             SQL_JOIN,
         )
-    expected = {}
-    for sql, verdict in ((SQL_JOIN, "accepted"), (SQL_DISTINCT, "wrong_answer")):
+    other_student = scenario_data.user()
+    expected = {regular_user.user_id: [], other_student.user_id: []}
+    for student, sql, verdict in (
+        (regular_user, SQL_JOIN, "accepted"),
+        (other_student, SQL_DISTINCT, "wrong_answer"),
+        (regular_user, SQL_DISTINCT, "wrong_answer"),
+    ):
         with report.step("Отправляем solution.sql, ожидаемый вердикт: {verdict}", verdict=verdict):
             submission = api.submit_code(
-                regular_user, task, sql, "solution.sql", "sqlite", generate.uuid4(), run_mode="graded"
+                student, task, sql, "solution.sql", "sqlite", generate.uuid4(), run_mode="graded"
             )
-            result = _wait(api, regular_user, submission)
+            result = _wait(api, student, submission)
             asserts.equal(result.language, "sqlite", "Посылка выполнена как SQLite")
             asserts.equal(result.verdict, verdict, "Вердикт учитывает дубли строк")
             _check_private(result, hidden)
-            expected[result.id] = verdict
-    with report.step("Проверяем вердикты SQLite в истории ученика"):
-        page = api.my_code_submissions(regular_user, task.id)
-        asserts.equal({item.id: item.verdict for item in page.items}, expected, "В истории оба результата")
-        for item in page.items:
-            _check_private(item, hidden)
+            expected[student.user_id].append((result.id, verdict))
+
+    with report.step("Каждый ученик листает только свои решения"):
+        first, second = expected[regular_user.user_id], expected[other_student.user_id]
+        asserts.equal(len({item_id for item_id, _ in (*first, *second)}), 3, "У каждой посылки свой ID")
+        for student in (regular_user, other_student):
+            own = expected[student.user_id]
+            for offset, expected_item in enumerate(reversed(own)):
+                page = api.my_code_submissions(student, task.id, limit=1, offset=offset)
+                asserts.equal(
+                    [(item.id, item.verdict) for item in page.items],
+                    [expected_item],
+                    "На странице только свое решение с ожидаемым вердиктом",
+                )
+                _check_private(page.items[0], hidden)
+            end = api.my_code_submissions(student, task.id, limit=1, offset=len(own))
+            asserts.is_empty(end.items, "Следующая страница пуста")
