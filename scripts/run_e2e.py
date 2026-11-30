@@ -7,14 +7,19 @@ from __future__ import annotations
 
 import argparse
 import os
-from pathlib import Path
 import secrets
-import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 from dotenv import dotenv_values
 
+if __package__:
+    from .check_evidence import configured_secrets, verify_evidence
+    from .checked_output import run_checked_output
+else:
+    from check_evidence import configured_secrets, verify_evidence
+    from checked_output import run_checked_output
 
 
 def write_private_fixture(path: Path, content: str) -> None:
@@ -52,6 +57,7 @@ def main() -> int:
     password = secrets.token_urlsafe(30)
     student_email = f'student-{suffix}@simulation.example.test'
     student = api.register(student_email, password, f'student_{suffix}')
+    fixture_secrets = [password, student.token, *configured_secrets(infra)]
     env.update(SIM_DEDICATED_STACK='1', SIM_BASE_URL=f"http://127.0.0.1:{infra.get('FRONTEND_PORT', '3000')}",
                SIM_ADMIN_EMAIL=env['BOOTSTRAP_SUPERUSER_EMAIL'],
                SIM_ADMIN_PASSWORD=env['BOOTSTRAP_SUPERUSER_PASSWORD'],
@@ -62,17 +68,22 @@ def main() -> int:
             f'export {k}={shlex.quote(v)}' for k, v in env.items() if k.startswith('SIM_')) + '\n')
     results = []
     try:
-        results.append(subprocess.run([sys.executable, '-m', 'pytest', '-m', 'e2e and not skip_ci', '--maxfail=5'], env=env).returncode)
-        # Still gather both role journeys when an API scenario fails.
-        results.append(subprocess.run(['npm', '--prefix', 'user-simulation', 'run', 'test:live'], env=env).returncode)
+        print('Running API scenarios', flush=True)
+        results.append(run_checked_output(
+            [sys.executable, '-m', 'pytest', '-m', 'e2e and not skip_ci', '--maxfail=5'],
+            env=env, secrets=fixture_secrets,
+        ))
+        print('Running browser scenarios', flush=True)
+        results.append(run_checked_output(
+            ['npm', '--prefix', 'user-simulation', 'run', 'test:live'], env=env, secrets=fixture_secrets,
+        ))
     finally:
         # Preserve requested local browser fixtures so another reviewer can inspect.
         if not args.browser_env:
             api.delete_user(student, student.user_id)
-    from scripts.check_evidence import verify_evidence
     verify_evidence([Path('allure-results'), Path('user-simulation/artifacts/live-results'),
                      Path('user-simulation/artifacts/live-results.json')],
-                    [password, env['BOOTSTRAP_SUPERUSER_PASSWORD'], student.token])
+                    fixture_secrets)
     if os.environ.get('GITHUB_OUTPUT'):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             output.write('evidence_safe=true\n')
