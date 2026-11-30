@@ -1,5 +1,7 @@
 import json
+import sys
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 from requests import Response
@@ -62,6 +64,48 @@ def test_service_diagnostics_redact_generated_secrets_and_unknown_jwts():
     assert 'generated-private-password' not in cleaned
     assert 'eyJ' not in cleaned
     assert cleaned == 'password=[REDACTED] token=[REDACTED]'
+
+
+@pytest.mark.parametrize("kind", ("suite", "plan", "draft", "media"))
+def test_evidence_gate_rejects_private_fixture_marks(tmp_path, kind):
+    from scripts.check_evidence import verify_evidence
+
+    marker = f"fixture-private-{kind}-{uuid4().hex}"
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps({"message": marker}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="artifact contents") as exc:
+        verify_evidence([tmp_path], [])
+    assert marker not in str(exc.value)
+    path.write_text(json.dumps({"message": f"fixture-public-{kind}-{uuid4().hex}"}), encoding="utf-8")
+    verify_evidence([tmp_path], [])
+
+
+def test_evidence_gate_does_not_expose_a_private_artifact_name(tmp_path):
+    from scripts.check_evidence import verify_evidence
+
+    marker = f"fixture-private-media-{uuid4().hex}"
+    path = tmp_path / f"{marker}.pdf"
+    path.write_bytes(b"")
+    with pytest.raises(RuntimeError, match="artifact path") as exc:
+        verify_evidence([tmp_path], [])
+    assert marker not in str(exc.value)
+
+
+def test_capture_diagnostics_does_not_save_private_fixture(monkeypatch, tmp_path):
+    from scripts import capture_diagnostics
+
+    marker = f"fixture-private-draft-{uuid4().hex}"
+    infra_env = tmp_path / "infra.env"
+    infra_env.touch()
+    destination = tmp_path / "artifacts" / "diagnostics.txt"
+    monkeypatch.setattr(sys, "argv", ["capture_diagnostics.py", "--infra-env", str(infra_env),
+                                     "--output", str(destination)])
+    result = Mock(stdout=marker, stderr="", returncode=0)
+    monkeypatch.setattr(capture_diagnostics.subprocess, "run", Mock(return_value=result))
+    with pytest.raises(RuntimeError, match="Evidence privacy check failed in diagnostics") as exc:
+        capture_diagnostics.main()
+    assert not destination.exists()
+    assert marker not in str(exc.value)
 
 
 @pytest.mark.parametrize("value", (
