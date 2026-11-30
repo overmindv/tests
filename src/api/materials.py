@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:
     from src.api.gateway import AuthContext
@@ -110,6 +110,31 @@ class ReviewStatus(_MaterialResponse):
     topicId: str | None
 
 
+class ReviewMessage(_MaterialResponse):
+    id: str
+    authorId: str
+    body: str = Field(repr=False)
+    createdAt: str
+
+
+class ReviewThread(ReviewMessage):
+    revisionId: str
+    lineNumber: int
+    resolved: bool
+    resolvedAt: str | None
+    resolvedBy: str | None
+
+
+class ReviewThreadPage(_MaterialResponse):
+    items: list[ReviewThread]
+    nextAfterId: str | None
+
+
+class ReviewReplyPage(_MaterialResponse):
+    items: list[ReviewMessage]
+    nextAfterId: str | None
+
+
 class MergeResult(_MaterialResponse):
     materialId: str
     publishedRevisionId: str
@@ -124,6 +149,8 @@ _PROPOSAL = (
     f"id materialId baseRevisionId authorId status baseOutdated mergedRevisionId head {{ {_CHANGE_REVISION} source }}"
 )
 _VOTE = "reviewerId decision reason legacy"
+_REVIEW_MESSAGE = "id authorId body createdAt"
+_REVIEW_THREAD = f"{_REVIEW_MESSAGE} revisionId lineNumber resolved resolvedAt resolvedBy"
 
 _Response = TypeVar("_Response", bound=_MaterialResponse)
 
@@ -376,6 +403,72 @@ class MaterialGateway:
             {"proposalId": proposal_id, "revisionId": revision_id, "decision": decision, "reason": reason},
             Vote,
         )
+
+    def review_threads(
+        self, actor: AuthContext, proposal_id: str, *, limit: int = 20, after_id: str | None = None
+    ) -> ReviewThreadPage:
+        return self._read(
+            actor,
+            "materialReviewThreads",
+            "($proposal: ID!, $limit: Int!, $after: ID)",
+            "(proposalId: $proposal, limit: $limit, afterId: $after)",
+            f"items {{ {_REVIEW_THREAD} }} nextAfterId",
+            {"proposal": proposal_id, "limit": limit, "after": after_id},
+            ReviewThreadPage,
+        )
+
+    def review_replies(
+        self, actor: AuthContext, proposal_id: str, thread_id: str, *, limit: int = 20, after_id: str | None = None
+    ) -> ReviewReplyPage:
+        return self._read(
+            actor,
+            "materialReviewReplies",
+            "($proposal: ID!, $thread: ID!, $limit: Int!, $after: ID)",
+            "(proposalId: $proposal, threadId: $thread, limit: $limit, afterId: $after)",
+            f"items {{ {_REVIEW_MESSAGE} }} nextAfterId",
+            {"proposal": proposal_id, "thread": thread_id, "limit": limit, "after": after_id},
+            ReviewReplyPage,
+        )
+
+    def create_review_thread(
+        self, actor: AuthContext, *, proposal_id: str, revision_id: str, body: str, line_number: int = 0
+    ) -> ReviewThread:
+        return self._mutate(
+            actor,
+            "createMaterialReviewThread",
+            "CreateMaterialReviewThreadInput",
+            _REVIEW_THREAD,
+            {"proposalId": proposal_id, "revisionId": revision_id, "lineNumber": line_number, "body": body},
+            ReviewThread,
+        )
+
+    def reply_to_review_thread(
+        self, actor: AuthContext, *, proposal_id: str, thread_id: str, body: str
+    ) -> ReviewMessage:
+        payload = self._request(
+            actor,
+            "mutation",
+            "replyToMaterialReviewThread",
+            "($proposal: ID!, $thread: ID!, $body: String!)",
+            "(proposalId: $proposal, threadId: $thread, body: $body)",
+            _REVIEW_MESSAGE,
+            {"proposal": proposal_id, "thread": thread_id, "body": body},
+        )
+        return ReviewMessage.model_validate(payload)
+
+    def set_review_thread_resolved(
+        self, actor: AuthContext, *, proposal_id: str, thread_id: str, resolved: bool
+    ) -> ReviewThread:
+        payload = self._request(
+            actor,
+            "mutation",
+            "setMaterialReviewThreadResolved",
+            "($proposal: ID!, $thread: ID!, $resolved: Boolean!)",
+            "(proposalId: $proposal, threadId: $thread, resolved: $resolved)",
+            _REVIEW_THREAD,
+            {"proposal": proposal_id, "thread": thread_id, "resolved": resolved},
+        )
+        return ReviewThread.model_validate(payload)
 
     def merge(self, actor: AuthContext, *, proposal_id: str, expected_head_id: str) -> MergeResult:
         payload = self._request(

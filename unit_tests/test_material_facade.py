@@ -28,6 +28,16 @@ PROPOSAL = {
     "mergedRevisionId": None,
 }
 VOTE = {"reviewerId": "reader", "decision": "approve", "reason": "", "legacy": False}
+REPLY = {"id": "12", "authorId": "reader", "body": SOURCE, "createdAt": "2026-11-30T12:00:00Z"}
+THREAD = {
+    **REPLY,
+    "id": "17",
+    "revisionId": "p1-r2",
+    "lineNumber": 3,
+    "resolved": False,
+    "resolvedAt": None,
+    "resolvedBy": None,
+}
 
 
 @pytest.fixture
@@ -212,6 +222,73 @@ def test_vote_and_merge_use_expected_head_and_preserve_conflict(stub):
     assert arg(calls) == {"id": "p1", "head": "p1-r1"}
     enqueue({"data": {"mergeMaterialChange": {"materialId": "m1", "publishedRevisionId": "r3"}}})
     assert materials.merge(ACTOR, proposal_id="p1", expected_head_id="p1-r2").publishedRevisionId == "r3"
+    assert attachments == []
+
+
+def test_review_discussion_pagination(stub):
+    materials, enqueue, calls, attachments = stub
+    enqueue({"data": {"materialReviewThreads": {"items": [THREAD], "nextAfterId": THREAD["id"]}}})
+    threads = materials.review_threads(ACTOR, "p1", limit=1)
+    assert threads.items[0].revisionId == THREAD["revisionId"]
+    assert threads.items[0].lineNumber == 3
+    assert threads.nextAfterId == THREAD["id"]
+    assert arg(calls) == {"proposal": "p1", "limit": 1, "after": None}
+
+    enqueue({"data": {"materialReviewThreads": {"items": [], "nextAfterId": None}}})
+    assert materials.review_threads(ACTOR, "p1", limit=1, after_id=threads.nextAfterId).items == []
+    assert arg(calls) == {"proposal": "p1", "limit": 1, "after": THREAD["id"]}
+
+    enqueue({"data": {"materialReviewReplies": {"items": [REPLY], "nextAfterId": None}}})
+    replies = materials.review_replies(ACTOR, "p1", THREAD["id"], limit=2, after_id="11")
+    assert replies.items[0].id == REPLY["id"]
+    assert replies.items[0].body == SOURCE
+    assert replies.nextAfterId is None
+    assert arg(calls) == {"proposal": "p1", "thread": THREAD["id"], "limit": 2, "after": "11"}
+    assert SOURCE not in repr(threads)
+    assert SOURCE not in repr(replies)
+    assert attachments == []
+
+
+def test_review_discussion_writes(stub):
+    materials, enqueue, calls, attachments = stub
+    enqueue({"data": {"createMaterialReviewThread": THREAD}})
+    thread = materials.create_review_thread(
+        ACTOR, proposal_id="p1", revision_id=THREAD["revisionId"], line_number=3, body=SOURCE
+    )
+    assert thread.id == THREAD["id"]
+    assert arg(calls)["input"] == {
+        "proposalId": "p1",
+        "revisionId": THREAD["revisionId"],
+        "lineNumber": 3,
+        "body": SOURCE,
+    }
+
+    enqueue({"data": {"replyToMaterialReviewThread": REPLY}})
+    assert materials.reply_to_review_thread(ACTOR, proposal_id="p1", thread_id=thread.id, body=SOURCE).id == REPLY["id"]
+    assert arg(calls) == {"proposal": "p1", "thread": thread.id, "body": SOURCE}
+
+    for resolved in (True, False):
+        updated = {
+            **THREAD,
+            "resolved": resolved,
+            "resolvedAt": REPLY["createdAt"] if resolved else None,
+            "resolvedBy": ACTOR.user_id if resolved else None,
+        }
+        enqueue({"data": {"setMaterialReviewThreadResolved": updated}})
+        thread = materials.set_review_thread_resolved(ACTOR, proposal_id="p1", thread_id=thread.id, resolved=resolved)
+        assert thread.resolved is resolved
+        assert thread.resolvedBy == updated["resolvedBy"]
+        assert arg(calls) == {"proposal": "p1", "thread": THREAD["id"], "resolved": resolved}
+
+    assert attachments == []
+
+
+def test_review_discussion_error_keeps_only_public_code(stub):
+    materials, enqueue, _, attachments = stub
+    enqueue({"errors": [{"message": SOURCE, "extensions": {"code": "PERMISSION_DENIED", "detail": SOURCE}}]})
+    with pytest.raises(HttpError, match="PERMISSION_DENIED") as denied:
+        materials.reply_to_review_thread(ACTOR, proposal_id="p1", thread_id=THREAD["id"], body=SOURCE)
+    assert SOURCE not in str(denied.value)
     assert attachments == []
 
 
