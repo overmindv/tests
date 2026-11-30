@@ -414,6 +414,7 @@ services:
       - --tb=short
       - tests/test_programming_flow.py
       - tests/test_security_boundaries.py::test_logout_revokes_only_current_session
+      - tests/test_security_boundaries.py::test_cookie_session_refresh_and_logout
       - tests/test_security_boundaries.py::test_saved_plans_keep_owner_progress_private
       - tests/test_security_boundaries.py::test_private_attachments_are_listed_and_downloaded_by_owner
     depends_on:
