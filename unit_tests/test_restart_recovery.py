@@ -1,4 +1,5 @@
 import json
+from subprocess import CalledProcessError
 from threading import Event
 
 import pytest
@@ -113,3 +114,61 @@ def test_worker_recovery_samples_actual_offsets_in_order(tmp_path, monkeypatch):
     assert (tmp_path / "worker-drained").is_file()
     evidence = json.loads((tmp_path / "worker-lag.json").read_text(encoding="utf-8"))
     assert (evidence["before"], evidence["stopped"], evidence["after"]) == (0, 8, 0)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "overlay 16384 0 16384 0% {mount}",
+        "tmpfs 32768 0 32768 0% {mount}",
+        "tmpfs 16384 0 16384 0% /elsewhere",
+    ],
+)
+def test_disk_recovery_rejects_unbounded_or_wrong_mount(monkeypatch, row):
+    monkeypatch.setattr(restart_recovery, "_docker", lambda *args: row.format(mount=restart_recovery.DISK_MOUNT))
+
+    with pytest.raises(RuntimeError, match="bounded outbox tmpfs"):
+        restart_recovery._disk_free_kib(CONTAINER)
+
+
+@pytest.mark.parametrize("observed_enospc", [True, False])
+def test_disk_recovery_releases_only_the_filler(tmp_path, monkeypatch, observed_enospc):
+    tasks = "c" * 64
+    mount = restart_recovery.DISK_MOUNT
+    commands = []
+    free = iter([16384, 16352, 0, 16352])
+
+    def docker(*args, timeout=15, include_stderr=False):
+        if args[0] == "ps":
+            assert f"label=com.docker.compose.project={PROJECT}" in args
+            return CONTAINER if args[-1] == "label=com.docker.compose.service=tasks-db" else tasks
+        if args[0] == "logs":
+            assert args[-1] == tasks and include_stderr
+            if observed_enospc:
+                return "insert execution request into outbox: could not extend file (SQLSTATE 53100)"
+            return "insert execution request into outbox: unknown error"
+        if args[2] == "df":
+            return f"tmpfs 16384 0 {next(free)} 0% {mount}"
+        assert args[:4] == ("exec", "--user", "postgres", CONTAINER)
+        commands.append(args[4:])
+        if args[4] == "psql":
+            return "graded_pressure"
+        if args[4] == "dd":
+            raise CalledProcessError(1, args, stderr="dd: No space left on device")
+        return ""
+
+    monkeypatch.setattr(restart_recovery, "_docker", docker)
+    (tmp_path / "disk-fill.request").touch()
+    (tmp_path / "disk-rejection.confirmed").touch()
+    if observed_enospc:
+        restart_recovery._recover(PROJECT, tmp_path, Event(), "disk")
+        evidence = json.loads((tmp_path / "disk-recovery-control.json").read_text(encoding="utf-8"))
+        assert evidence["postgres_sqlstate"] == 53100
+        assert (tmp_path / "disk-released").is_file()
+    else:
+        with pytest.raises(RuntimeError, match="did not report disk_full"):
+            restart_recovery._recover(PROJECT, tmp_path, Event(), "disk")
+        assert not (tmp_path / "disk-released").exists()
+
+    assert commands[-2] == ("dd", "if=/dev/zero", f"of={mount}/filler", "bs=1048576", "count=16")
+    assert commands[-1] == ("truncate", "-s", "0", "--", f"{mount}/filler")

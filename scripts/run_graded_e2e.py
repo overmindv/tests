@@ -19,12 +19,12 @@ if __package__:
     from .capacity_resources import sample_resources
     from .check_evidence import verify_evidence
     from .checked_output import run_checked_output
-    from .restart_recovery import BACKLOG_BURST, restart_recovery
+    from .restart_recovery import BACKLOG_BURST, DISK_MIB, DISK_MOUNT, restart_recovery
 else:
     from capacity_resources import sample_resources
     from check_evidence import verify_evidence
     from checked_output import run_checked_output
-    from restart_recovery import BACKLOG_BURST, restart_recovery
+    from restart_recovery import BACKLOG_BURST, DISK_MIB, DISK_MOUNT, restart_recovery
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_ENDPOINTS = ("unix://", "npipe://")
@@ -178,6 +178,7 @@ def main() -> int:
     workload.add_argument("--broker-recovery", action="store_true", help="Restart Kafka in the isolated graded stack")
     workload.add_argument("--db-recovery", action="store_true", help="Restart the Tasks DB in the isolated graded stack")
     workload.add_argument("--backlog", action="store_true", help="Measure the request lag across a Sandbox restart")
+    workload.add_argument("--disk-recovery", action="store_true", help="Fill only a bounded test outbox tablespace")
     parser.add_argument(
         "--subnets", type=IPv4Network, nargs=2, metavar=("DEFAULT", "JUDGE"),
         help="Set private IPv4 subnets if Docker's default address pools are exhausted",
@@ -256,6 +257,9 @@ def main() -> int:
     if args.db_recovery:
         # Keep data across restarts of this test container instead of using its default tmpfs.
         overrides["services"] = {"tasks-db": {"environment": {"PGDATA": "/var/lib/postgresql/graded-recovery"}}}
+    if args.disk_recovery:
+        mount = f"{DISK_MOUNT}:size={DISK_MIB * 1024 * 1024},mode=0700,uid=70,gid=70"
+        overrides["services"] = {"tasks-db": {"tmpfs": [mount]}}
     if overrides:
         override = run_dir / "overrides.json"
         override.write_text(json.dumps(overrides), encoding="utf-8")
@@ -276,13 +280,15 @@ def main() -> int:
                 "tests/test_programming_flow.py::test_bounded_capacity",
             ))
             print("Running graded capacity workload", flush=True)
-        elif args.broker_recovery or args.db_recovery or args.backlog:
+        elif args.broker_recovery or args.db_recovery or args.backlog or args.disk_recovery:
             if args.backlog:
                 target, test = "worker", "test_worker_recovers_queued_burst"
                 command.extend(("-e", f"GRADED_BACKLOG_SIZE={BACKLOG_BURST}"))
                 additional.append(evidence / "worker-lag.json")
             elif args.broker_recovery:
                 target, test = "broker", "test_broker_recovery_keeps_accepted_submission"
+            elif args.disk_recovery:
+                target, test = "disk", "test_disk_recovery_rolls_back_rejected_submission"
             else:
                 target, test = "db", "test_db_recovery_preserves_submission_history"
             monitor = restart_recovery(project, evidence, target)
