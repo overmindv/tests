@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from random import Random
 from time import perf_counter_ns
 
 import pytest
@@ -303,6 +305,46 @@ def test_db_recovery_preserves_submission_history(api, regular_user, publish_pro
         "outage_probe_to_observed_verdict_ms": round((perf_counter_ns() - start) / 1e6, 1),
     }
     (evidence / "db-recovery.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+
+
+@pytest.mark.skipif(os.getenv("GRADED_DISK_RECOVERY") != "1", reason="Use run_graded_e2e.py --disk-recovery")
+@pytest.mark.timeout(360)
+def test_disk_recovery_rolls_back_rejected_submission(api, regular_user, publish_programming_task):
+    evidence = _isolated_evidence()
+    task = _publish_echo_task(publish_programming_task, "Outbox disk full", "python")
+    source = PROGRAMS["python"]["echo"]
+    control = _wait(api, regular_user, api.submit_source(regular_user, task, source, run_mode="graded"))
+    asserts.equal(control.verdict, "accepted", "Посылка до сбоя выполнена")
+    # The comment forces new outbox pages even after PostgreSQL compresses the payload.
+    large_source = source + "# " + b64encode(Random(172).randbytes(64 * 1024)).decode("ascii") + "\n"
+    key = generate.uuid4()
+
+    with report.step("Проверить откат записи при заполненном outbox"):
+        (evidence / "disk-fill.request").touch(exist_ok=False)
+        _wait_recovery_marker(evidence, "disk", "full", 65)
+        start = perf_counter_ns()
+        with pytest.raises(HttpError) as exc:
+            api.submit_source(regular_user, task, large_source, run_mode="graded", idempotency_key=key)
+        asserts.is_true(_db_unavailable(exc.value), "API вернул техническую ошибку")
+        _check_recovery_history(api, regular_user, task, {control.id})
+        (evidence / "disk-rejection.confirmed").touch(exist_ok=False)
+
+    with report.step("Повторить отправку после освобождения места"):
+        _wait_recovery_marker(evidence, "disk", "released", 45)
+        repeated = _wait(api, regular_user, api.submit_source(
+            regular_user, task, large_source, run_mode="graded", idempotency_key=key,
+        ))
+        asserts.not_equal(repeated.id, control.id, "После повтора есть новая посылка")
+        _check_recovery_history(api, regular_user, task, {control.id, repeated.id})
+
+    result = {
+        "writes_rejected_while_full": 1,
+        "observed_partial_writes": 0,
+        "observed_lost": 0,
+        "observed_duplicates": 0,
+        "disk_probe_to_observed_verdict_ms": round((perf_counter_ns() - start) / 1e6, 1),
+    }
+    (evidence / "disk-recovery.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
 
 @pytest.mark.skipif(os.getenv("GRADED_WORKER_RECOVERY") != "1", reason="Use run_graded_e2e.py --backlog")

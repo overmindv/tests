@@ -10,7 +10,10 @@ from time import monotonic, monotonic_ns, sleep
 from typing import NamedTuple
 
 BACKLOG_BURST = 8
-_SERVICES = {"broker": "kafka", "db": "tasks-db", "worker": "sandbox"}
+DISK_MOUNT = "/var/lib/postgresql/graded-outbox"
+DISK_MIB = 16
+_DISK_FILLER = f"{DISK_MOUNT}/filler"
+_SERVICES = {"broker": "kafka", "db": "tasks-db", "worker": "sandbox", "disk": "tasks-db"}
 _REQUEST_GROUP = "sandbox-code-execution-v1"
 _REQUEST_TOPIC = "code-execution.requests.v1"
 
@@ -42,15 +45,16 @@ def _parse_offsets(output: str) -> Offsets | None:
     return offsets
 
 
-def _docker(*args: str, timeout: int = 15) -> str:
-    return subprocess.run(
+def _docker(*args: str, timeout: int = 15, include_stderr: bool = False) -> str:
+    result = subprocess.run(
         ["docker", *args],
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=timeout,
-    ).stdout.strip()
+    )
+    return (result.stdout + result.stderr if include_stderr else result.stdout).strip()
 
 
 def _wait_marker(path: Path, done: Event, timeout: int) -> bool:
@@ -103,7 +107,103 @@ def _wait_offsets(broker: str, done: Event, lag: int) -> Offsets:
     raise RuntimeError(f"Did not observe Kafka request lag {lag}")
 
 
+def _disk_free_kib(database: str) -> int:
+    rows = _docker("exec", database, "df", "-kP", DISK_MOUNT).splitlines()
+    row = rows[-1].split() if rows else []
+    if len(row) != 6 or row[0] != "tmpfs" or row[1] != str(DISK_MIB * 1024) or row[-1] != DISK_MOUNT:
+        raise RuntimeError("Expected the bounded outbox tmpfs before any write")
+    return int(row[3])
+
+
+def _prepare_outbox_disk(database: str) -> None:
+    path = f"{DISK_MOUNT}/pg"
+    _docker("exec", "--user", "postgres", database, "mkdir", "--", path)
+    result = _docker(
+        "exec",
+        "--user",
+        "postgres",
+        database,
+        "psql",
+        "-qAtX",
+        "--username=tasks",
+        "--dbname=tasks",
+        "--set=ON_ERROR_STOP=1",
+        "-c",
+        "SET lock_timeout = '5s'; SET statement_timeout = '8s'",
+        "-c",
+        f"CREATE TABLESPACE graded_pressure LOCATION '{path}'",
+        "-c",
+        "ALTER TABLE public.code_submission_outbox SET TABLESPACE graded_pressure",
+        "-c",
+        (
+            "SELECT s.spcname FROM pg_class c JOIN pg_class t ON t.oid = c.reltoastrelid "
+            "JOIN pg_tablespace s ON s.oid = c.reltablespace AND s.oid = t.reltablespace "
+            "WHERE c.oid = 'public.code_submission_outbox'::regclass AND pg_relation_size(t.oid) < 32768"
+        ),
+        timeout=30,
+    )
+    if result != "graded_pressure":
+        raise RuntimeError("Outbox payload storage is not in the expected small tablespace")
+
+
+def _recover_disk(project: str, evidence: Path, done: Event) -> None:
+    if not _wait_marker(evidence / "disk-fill.request", done, 300):
+        return
+    database = _running_container(project, "tasks-db")
+    tasks = _running_container(project, "tasks")
+    _disk_free_kib(database)
+    _prepare_outbox_disk(database)
+    before = _disk_free_kib(database)
+    if before == 0:
+        raise RuntimeError("Outbox disk is already full")
+    try:
+        try:
+            _docker(
+                "exec",
+                "--user",
+                "postgres",
+                database,
+                "dd",
+                "if=/dev/zero",
+                f"of={_DISK_FILLER}",
+                "bs=1048576",
+                f"count={DISK_MIB}",
+            )
+        except subprocess.CalledProcessError as exc:
+            if "No space left on device" not in exc.stderr:
+                raise
+        if _disk_free_kib(database) != 0:
+            raise RuntimeError("Outbox disk did not become full")
+        full_at = monotonic_ns()
+        (evidence / "disk-full").touch(exist_ok=False)
+        if not _wait_marker(evidence / "disk-rejection.confirmed", done, 45):
+            raise RuntimeError("Test ended before confirming the rejected write")
+        logs = _docker("logs", "--since", "90s", "--tail", "250", tasks, include_stderr=True)
+        if not any(
+            "insert execution request into outbox" in line and "SQLSTATE 53100" in line for line in logs.splitlines()
+        ):
+            raise RuntimeError("Tasks did not report disk_full while writing the outbox")
+    finally:
+        _docker("exec", "--user", "postgres", database, "truncate", "-s", "0", "--", _DISK_FILLER)
+    free = _disk_free_kib(database)
+    if free == 0:
+        raise RuntimeError("Outbox disk still full after releasing the fixture")
+    result = {
+        "capacity_kib": DISK_MIB * 1024,
+        "free_before_kib": before,
+        "free_during_kib": 0,
+        "free_after_kib": free,
+        "postgres_sqlstate": 53100,
+        "full_to_released_ms": round((monotonic_ns() - full_at) / 1e6, 1),
+    }
+    (evidence / "disk-recovery-control.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    (evidence / "disk-released").touch(exist_ok=False)
+
+
 def _recover(project: str, evidence: Path, done: Event, target: str) -> None:
+    if target == "disk":
+        _recover_disk(project, evidence, done)
+        return
     if not _wait_marker(evidence / f"{target}-stop.request", done, 300):
         return
     service = _SERVICES[target]
