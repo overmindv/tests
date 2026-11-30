@@ -136,26 +136,32 @@ def _capacity_grade(actor: AuthContext, task: Task, language: ProgrammingLanguag
         return (perf_counter_ns() - start) / 1e6
 
 
+def _isolated_evidence() -> Path:
+    evidence = Path("/evidence")
+    if os.getenv("BASE_URL") != "http://api-gateway:8081" or not evidence.is_dir():
+        raise RuntimeError("This scenario requires the graded Compose stack")
+    return evidence
+
+
+def _publish_echo_task(publish_programming_task, title: str, language: ProgrammingLanguage) -> Task:
+    hidden = f"fixture-private-suite-{generate.uuid4()}\n"
+    return publish_programming_task(
+        title, "Повторите входную строку.", language,
+        [
+            {"id": "suite-sample", "input": PUBLIC_INPUT, "output": PUBLIC_INPUT, "hidden": False},
+            {"id": "suite-private", "input": hidden, "output": hidden, "hidden": True},
+        ],
+        PROGRAMS[language]["echo"],
+    )
+
+
 @pytest.mark.skipif(os.getenv("GRADED_CAPACITY") != "1", reason="Use run_graded_e2e.py --capacity")
 @pytest.mark.timeout(360)
 def test_bounded_capacity(scenario_data, publish_programming_task):
-    evidence = Path("/evidence")
-    if os.getenv("BASE_URL") != "http://api-gateway:8081" or not evidence.is_dir():
-        raise RuntimeError("Capacity scenario requires the graded Compose stack")
-
+    evidence = _isolated_evidence()
     actors = [scenario_data.user() for _ in range(CAPACITY_ACCOUNTS)]
     languages: tuple[ProgrammingLanguage, ...] = ("python", "go")
-    tasks = []
-    for language in languages:
-        hidden = f"fixture-private-suite-{generate.uuid4()}\n"
-        tasks.append(publish_programming_task(
-            f"Capacity {language}", "Повторите входную строку.", language,
-            [
-                {"id": "suite-sample", "input": PUBLIC_INPUT, "output": PUBLIC_INPUT, "hidden": False},
-                {"id": "suite-private", "input": hidden, "output": hidden, "hidden": True},
-            ],
-            PROGRAMS[language]["echo"],
-        ))
+    tasks = [_publish_echo_task(publish_programming_task, f"Capacity {language}", language) for language in languages]
 
     start = perf_counter_ns()
     with ThreadPoolExecutor(max_workers=CAPACITY_READERS + len(languages)) as pool:
@@ -177,6 +183,55 @@ def test_bounded_capacity(scenario_data, publish_programming_task):
         "workload_ms": round((perf_counter_ns() - start) / 1e6, 1),
     }
     (evidence / "capacity.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+
+
+def _wait_broker_marker(evidence: Path, marker: str, timeout: int) -> None:
+    failed = evidence / "broker-recovery.failed"
+    asserts.wait(
+        lambda: (evidence / marker).is_file() or failed.is_file(),
+        timeout=timeout, interval=0.2, message="Не дождались нужной фазы перезапуска Kafka",
+    )
+    if failed.is_file():
+        raise RuntimeError("Хост не завершил управляемый перезапуск Kafka")
+
+
+@pytest.mark.skipif(os.getenv("GRADED_BROKER_RECOVERY") != "1", reason="Use run_graded_e2e.py --broker-recovery")
+@pytest.mark.timeout(360)
+def test_broker_recovery_keeps_accepted_submission(api, regular_user, publish_programming_task):
+    evidence = _isolated_evidence()
+    task = _publish_echo_task(publish_programming_task, "Broker restart", "python")
+    source = PROGRAMS["python"]["echo"]
+    control = _wait(api, regular_user, api.submit_source(regular_user, task, source, run_mode="graded"))
+    asserts.equal(control.verdict, "accepted", "Контрольная посылка выполнена до перезапуска")
+
+    (evidence / "broker-stop.request").touch(exist_ok=False)
+    _wait_broker_marker(evidence, "broker-stopped", 45)
+    start = perf_counter_ns()
+    key = generate.uuid4()
+    queued = api.submit_source(regular_user, task, source, run_mode="graded", idempotency_key=key)
+    repeated = api.submit_source(regular_user, task, source, run_mode="graded", idempotency_key=key)
+    reread = api.get_code_submission(regular_user, queued.id, include_run_mode=True)
+    asserts.equal(repeated.id, queued.id, "Повтор вернул тот же ID")
+    asserts.equal(reread.status, "queued", "Принятая посылка доступна, пока Kafka остановлена")
+    if queued.id == control.id:
+        raise AssertionError("Новая посылка совпала с контрольной")
+    (evidence / "broker-queue.confirmed").touch(exist_ok=False)
+
+    _wait_broker_marker(evidence, "broker-ready", 85)
+    recovered = _wait(api, regular_user, queued)
+    elapsed = (perf_counter_ns() - start) / 1e6
+    asserts.equal(recovered.verdict, "accepted", "Посылка выполнена после запуска Kafka")
+    assert recovered.runMode == "graded" and not recovered.tests
+    page = api.my_code_submissions(regular_user, task.id, limit=10)
+    if (
+        len(page.items) != 2
+        or {item.id for item in page.items} != {control.id, queued.id}
+        or any(item.status != "completed" or item.verdict != "accepted" for item in page.items)
+    ):
+        raise AssertionError("Контрольные посылки потерялись или задвоились")
+    result = {"confirmed_during_outage": 1, "observed_lost": 0, "observed_duplicates": 0,
+              "submit_to_observed_verdict_ms": round(elapsed, 1)}
+    (evidence / "broker-recovery.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
 
 @pytest.mark.parametrize("language", ["python", "go"])
