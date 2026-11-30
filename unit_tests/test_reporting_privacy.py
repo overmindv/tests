@@ -64,6 +64,22 @@ def test_service_diagnostics_redact_generated_secrets_and_unknown_jwts():
     assert cleaned == 'password=[REDACTED] token=[REDACTED]'
 
 
+@pytest.mark.parametrize("value", (
+    "/media/test?X-Amz-Signature=<sig>",
+    '{"x-amz-signature": "<sig>"}',
+    '{"name": "X-Amz-Signature", "value": "<sig>"}',
+))
+def test_evidence_gate_rejects_presigned_s3_credentials(tmp_path, value):
+    from scripts.check_evidence import verify_evidence
+
+    path = tmp_path / "result.json"
+    signature = "ab" * 32
+    path.write_text(value.replace("<sig>", signature), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Evidence privacy check failed") as exc:
+        verify_evidence([path], [])
+    assert signature not in str(exc.value)
+
+
 def test_session_facade_does_not_attach_private_responses(monkeypatch):
     def respond(payload):
         response = Response()

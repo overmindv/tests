@@ -120,6 +120,54 @@ def test_saved_plans_keep_owner_progress_private(api, regular_user, scenario_dat
         asserts.equal(own.materials[0].status, "DONE", "В личном плане отметка сохранилась")
 
 
+def _blank_pdf(width: int) -> bytes:
+    objects = (
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} 72] /Resources << >> >>".encode(),
+    )
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, fields in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{number} 0 obj\n".encode() + fields + b"\nendobj\n")
+    xref = len(pdf)
+    pdf.extend(b"xref\n0 4\n0000000000 65535 f \n")
+    for offset in offsets:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode())
+    pdf.extend(f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    return bytes(pdf)
+
+
+@pytest.mark.skipif(os.getenv("GRADED_E2E") != "1", reason="Нужен изолированный стенд с Media и ClamAV")
+@allure.title("Приватные вложения видны в списке владельца и скачиваются без изменений")
+def test_private_attachments_are_listed_and_downloaded_by_owner(api, regular_user, scenario_data):
+    owners = (regular_user, scenario_data.user())
+    files = []
+    with report.step("Два студента загружают разные приватные PDF"):
+        for actor, width in zip(owners, (72, 144), strict=True):
+            content = _blank_pdf(width)
+            uploaded = api.media.upload_attachment(actor, f"fixture-private-media-{generate.uuid4()}.pdf", content)
+            files.append((actor, uploaded.id, content))
+
+    with report.step("Оба вложения проходят проверку и появляются в личных списках"):
+        for actor, file_id, content in files:
+            def settled(actor=actor, file_id=file_id):
+                current = api.media.file(actor, file_id)
+                return current if current.status in {"ready", "rejected", "deleted"} else None
+
+            current = asserts.wait(settled, timeout=30, message="Вложение не вышло из обработки")
+            asserts.equal(current.status, "ready", "Вложение готово")
+            asserts.equal(current.sizeBytes, len(content), "Размер вложения сохранился")
+            asserts.is_false(bool(current.publicUrl), "У вложения нет открытой ссылки")
+            listed = [(item.id, item.ownerUserId, item.visibility) for item in api.media.my_files(actor)]
+            asserts.equal(listed, [(file_id, actor.user_id, "private")], "В личном списке только свой файл")
+
+    with report.step("Каждый студент скачивает свой исходный файл"):
+        for actor, file_id, content in files:
+            asserts.is_true(api.media.matches_original(actor, file_id, content), "Байты PDF не изменились")
+
+
 @pytest.mark.skipif(
     os.getenv("OVM_E2E_ISOLATED_STACK") != "1",
     reason="Черновики без удаления через Gateway оставляем только в одноразовом стеке",
