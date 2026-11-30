@@ -9,9 +9,9 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 if __package__:
-    from .check_evidence import verify_diagnostics
+    from .check_evidence import configured_secrets, verify_diagnostics
 else:
-    from check_evidence import verify_diagnostics
+    from check_evidence import configured_secrets, verify_diagnostics
 
 _JWT = re.compile(r'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}')
 
@@ -35,8 +35,7 @@ def main() -> None:
     parser.add_argument('--compose-file', type=Path, action='append', default=[])
     args = parser.parse_args()
     env_file = args.infra_env.resolve()
-    secrets = [value for key, value in dotenv_values(env_file).items()
-               if value and any(part in key.upper() for part in ('PASSWORD', 'SECRET', 'TOKEN'))]
+    secrets = configured_secrets(dotenv_values(env_file))
     chunks = []
     compose = ['docker', 'compose', '--env-file', str(env_file), '--profile', 'sandbox', '--profile', 'gojudge']
     if args.project_name:

@@ -16,8 +16,10 @@ import yaml
 
 if __package__:
     from .check_evidence import verify_evidence
+    from .checked_output import run_checked_output
 else:
     from check_evidence import verify_evidence
+    from checked_output import run_checked_output
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_ENDPOINTS = ("unix://", "npipe://")
@@ -238,9 +240,13 @@ def main() -> int:
     model = json.loads(subprocess.check_output([*compose, "--profile", "test", "config", "--format", "json"], env=env))
     validate_stack(model, evidence)
     try:
-        result = subprocess.run([*compose, "run", "--build", "--rm", "-T", "test"], env=env)
-        verify_evidence([evidence / "allure"], list(credentials.values()))
-        return result.returncode
+        secrets_to_check = list(credentials.values())
+        print("Running graded scenarios", flush=True)
+        result = run_checked_output(
+            [*compose, "run", "--build", "--rm", "-T", "test"], env=env, secrets=secrets_to_check,
+        )
+        verify_evidence([evidence / "allure"], secrets_to_check)
+        return result
     finally:
         subprocess.run([*compose, "stop"], check=True, env=env)
 
