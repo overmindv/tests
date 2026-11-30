@@ -19,12 +19,12 @@ if __package__:
     from .capacity_resources import sample_resources
     from .check_evidence import verify_evidence
     from .checked_output import run_checked_output
-    from .restart_recovery import restart_recovery
+    from .restart_recovery import BACKLOG_BURST, restart_recovery
 else:
     from capacity_resources import sample_resources
     from check_evidence import verify_evidence
     from checked_output import run_checked_output
-    from restart_recovery import restart_recovery
+    from restart_recovery import BACKLOG_BURST, restart_recovery
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_ENDPOINTS = ("unix://", "npipe://")
@@ -177,6 +177,7 @@ def main() -> int:
     workload.add_argument("--capacity", action="store_true", help="Run the bounded workload instead of the default scenarios")
     workload.add_argument("--broker-recovery", action="store_true", help="Restart Kafka in the isolated graded stack")
     workload.add_argument("--db-recovery", action="store_true", help="Restart the Tasks DB in the isolated graded stack")
+    workload.add_argument("--backlog", action="store_true", help="Measure the request lag across a Sandbox restart")
     parser.add_argument(
         "--subnets", type=IPv4Network, nargs=2, metavar=("DEFAULT", "JUDGE"),
         help="Set private IPv4 subnets if Docker's default address pools are exhausted",
@@ -250,7 +251,7 @@ def main() -> int:
             name: {"ipam": {"config": [{"subnet": str(subnet)}]}}
             for name, subnet in zip(("default", "judge"), args.subnets, strict=True)
         }
-    if args.capacity:
+    if args.capacity or args.backlog:
         overrides["services"] = {"sandbox": {"environment": {"SANDBOX_MAX_IN_FLIGHT": "2"}}}
     if args.db_recovery:
         # Keep data across restarts of this test container instead of using its default tmpfs.
@@ -275,13 +276,17 @@ def main() -> int:
                 "tests/test_programming_flow.py::test_bounded_capacity",
             ))
             print("Running graded capacity workload", flush=True)
-        elif args.broker_recovery or args.db_recovery:
-            target, test = (
-                ("broker", "test_broker_recovery_keeps_accepted_submission") if args.broker_recovery
-                else ("db", "test_db_recovery_preserves_submission_history")
-            )
+        elif args.broker_recovery or args.db_recovery or args.backlog:
+            if args.backlog:
+                target, test = "worker", "test_worker_recovers_queued_burst"
+                command.extend(("-e", f"GRADED_BACKLOG_SIZE={BACKLOG_BURST}"))
+                additional.append(evidence / "worker-lag.json")
+            elif args.broker_recovery:
+                target, test = "broker", "test_broker_recovery_keeps_accepted_submission"
+            else:
+                target, test = "db", "test_db_recovery_preserves_submission_history"
             monitor = restart_recovery(project, evidence, target)
-            additional = [evidence / f"{target}-recovery.json", evidence / f"{target}-recovery-control.json"]
+            additional.extend((evidence / f"{target}-recovery.json", evidence / f"{target}-recovery-control.json"))
             command.extend((
                 "-e", f"GRADED_{target.upper()}_RECOVERY=1", "test", "python", "-m", "pytest", "--tb=short",
                 f"tests/test_programming_flow.py::{test}",
