@@ -14,6 +14,11 @@ from typing import Any
 
 import yaml
 
+if __package__:
+    from .check_evidence import verify_evidence
+else:
+    from check_evidence import verify_evidence
+
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_ENDPOINTS = ("unix://", "npipe://")
 SERVICE_IMAGES = {
@@ -21,6 +26,7 @@ SERVICE_IMAGES = {
     "TASKS": ("tasks", "tasks", "Dockerfile"),
     "USERS": ("users", "users", "Dockerfile"),
     "ENTITIES": ("entities", "entities", "Dockerfile"),
+    "RECOMMENDATIONS": ("recommendations", "recommendations", "Dockerfile"),
     "WORKER": ("worker", "sandbox", "deployments/docker/Dockerfile.worker"),
     "JUDGE": ("judge", "sandbox", "deployments/docker/Dockerfile.gojudge-runtime"),
 }
@@ -111,6 +117,10 @@ def validate_stack(model: dict[str, Any], evidence: Path) -> None:
         if name not in _SANDBOX_CONFIGS or not source.get("content") or set(source) - {"name", "content"}:
             raise RuntimeError("Graded E2E config must be inline")
     for name, service in model["services"].items():
+        if "RECOMMENDATIONS_SERVICE_TOKEN" in (service.get("environment") or {}) and name not in {
+            "recommendations", "api-gateway", "test",
+        }:
+            raise RuntimeError(f"Unexpected Recommendations credential in {name}")
         if any(
             service.get(key) for key in ("ports", "container_name", "network_mode", "pid", "ipc", "devices", "cap_add")
         ):
@@ -165,29 +175,32 @@ def main() -> int:
     (evidence / "images.json").write_text(json.dumps({"sources": refs, "images": images}, indent=2), encoding="utf-8")
     env_file = run_dir / "compose.env"
     env_file.touch()
+    credentials = {
+        f"GRADED_{key}": secrets.token_hex(24)
+        for key in (
+            "USERS_PASSWORD",
+            "TASKS_PASSWORD",
+            "ENTITIES_PASSWORD",
+            "ENTITIES_GATEWAY_TOKEN",
+            "RECOMMENDATIONS_PASSWORD",
+            "RECOMMENDATIONS_SERVICE_TOKEN",
+            "JWT",
+            "S3_ROOT",
+            "S3_READER",
+            "S3_WRITER",
+            "TASK_HUNTER_TOKEN",
+            "TASK_HUNTER_INGEST_TOKEN",
+            "MEDIA_TOKEN",
+            "MEDIA_USERS_TOKEN",
+            "FEED_TOKEN",
+        )
+    }
+    credentials["GRADED_ADMIN_PASSWORD"] = "Aa9!" + secrets.token_urlsafe(24)
     env = {
         **os.environ,
         **images,
         "GRADED_LANGUAGES_MANIFEST": sqlite_manifest(run_dir / "sandbox/configs/languages.yaml"),
-        **{
-            f"GRADED_{key}": secrets.token_hex(24)
-            for key in (
-                "USERS_PASSWORD",
-                "TASKS_PASSWORD",
-                "ENTITIES_PASSWORD",
-                "ENTITIES_GATEWAY_TOKEN",
-                "JWT",
-                "S3_ROOT",
-                "S3_READER",
-                "S3_WRITER",
-                "TASK_HUNTER_TOKEN",
-                "TASK_HUNTER_INGEST_TOKEN",
-                "MEDIA_TOKEN",
-                "MEDIA_USERS_TOKEN",
-                "FEED_TOKEN",
-            )
-        },
-        "GRADED_ADMIN_PASSWORD": "Aa9!" + secrets.token_urlsafe(24),
+        **credentials,
         "GRADED_EVIDENCE_DIR": str(evidence),
     }
     project = "ovm-graded-" + secrets.token_hex(8)
@@ -214,7 +227,9 @@ def main() -> int:
     model = json.loads(subprocess.check_output([*compose, "--profile", "test", "config", "--format", "json"], env=env))
     validate_stack(model, evidence)
     try:
-        return subprocess.run([*compose, "run", "--build", "--rm", "-T", "test"], env=env).returncode
+        result = subprocess.run([*compose, "run", "--build", "--rm", "-T", "test"], env=env)
+        verify_evidence([evidence / "allure"], list(credentials.values()))
+        return result.returncode
     finally:
         subprocess.run([*compose, "stop"], check=True, env=env)
 

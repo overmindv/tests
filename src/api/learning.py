@@ -111,7 +111,7 @@ class SavedTask(_LearningResponse):
     completionVersionId: str | None
 
 
-class SavedPlan(_LearningResponse):
+class SavedPlanSummary(_LearningResponse):
     id: str
     goal: str
     isOwner: bool
@@ -119,9 +119,12 @@ class SavedPlan(_LearningResponse):
     revision: int
     minutes: int
     sessionCount: int
+    progressAvailable: bool
+
+
+class SavedPlan(SavedPlanSummary):
     materials: list[SavedMaterial]
     tasks: list[SavedTask]
-    progressAvailable: bool
 
 
 _PRACTICE_ITEM = "taskId taskVersionId topicId title difficulty taskType estimatedMinutes reasonCode"
@@ -135,16 +138,16 @@ _SCHEDULE = (
 _GOAL = "topics { id title status } minutes sessionCount revision"
 _MATERIAL = "id title url action minutes"
 _PREVIEW = f"aiStatus topics {{ id title }} materials {{ {_MATERIAL} }} practice {{ {_SCHEDULE} }} warnings"
+_SAVED_SUMMARY = "id goal isOwner public revision minutes sessionCount progressAvailable"
 _SAVED = (
-    "id goal isOwner public revision minutes sessionCount progressAvailable"
-    f" materials {{ {_MATERIAL} status }}"
+    f"{_SAVED_SUMMARY} materials {{ {_MATERIAL} status }}"
     " tasks { id versionId title minutes completed completionVersionId }"
 )
 _PRACTICE_ARGS = {"topicIds": "[ID!]!", "minutes": "Int!"}
 _SCHEDULE_ARGS = {**_PRACTICE_ARGS, "sessionCount": "Int", "goal": "String"}
 _LEARNING_ARGS = {"goal": "String!", "minutes": "Int!", "sessionCount": "Int!"}
 _REVISION_ARGS = {"id": "ID!", "revision": "Int!"}
-_SAVED_LIST = TypeAdapter(list[SavedPlan], config=ConfigDict(hide_input_in_errors=True))
+_SAVED_LIST = TypeAdapter(list[SavedPlanSummary], config=ConfigDict(hide_input_in_errors=True))
 _OPTIONAL_GOAL = TypeAdapter(PracticeGoal | None, config=ConfigDict(hide_input_in_errors=True))
 _BOOL = TypeAdapter(bool, config=ConfigDict(hide_input_in_errors=True, strict=True))
 
@@ -227,8 +230,8 @@ class LearningGateway:
     def delete_practice_goal(self, actor: AuthContext) -> bool:
         return self._call(actor, "mutation", "deletePracticeGoal", "", _BOOL.validate_python)
 
-    def list_saved(self, actor: AuthContext) -> list[SavedPlan]:
-        return self._call(actor, "query", "myLearningPlans", _SAVED, _SAVED_LIST.validate_python)
+    def list_saved(self, actor: AuthContext) -> list[SavedPlanSummary]:
+        return self._call(actor, "query", "myLearningPlans", _SAVED_SUMMARY, _SAVED_LIST.validate_python)
 
     def saved(self, actor: AuthContext, plan_id: str) -> SavedPlan:
         return self._call(

@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from scripts.run_graded_e2e import sqlite_manifest, validate_stack
-from src.api import suite_fixture
+from src.api import saved_plan_fixture, suite_fixture
 from src.api.gateway import AuthContext, Task
 
 ADMIN = AuthContext(
@@ -72,6 +72,12 @@ def test_stack_rejects_non_isolated_network(model, tmp_path):
         validate_stack(model, tmp_path)
 
 
+def test_stack_keeps_recommendations_credential_out_of_sandbox(model, tmp_path):
+    model["services"]["sandbox"] = {"environment": {"RECOMMENDATIONS_SERVICE_TOKEN": "fixture-only"}}
+    with pytest.raises(RuntimeError, match="Unexpected Recommendations credential"):
+        validate_stack(model, tmp_path)
+
+
 def test_worker_only_gets_inline_language_manifest(model, tmp_path):
     source = "sandbox-graded-languages"
     model["configs"] = {source: {"content": "schema_version: sandbox.languages.v1"}}
@@ -112,4 +118,14 @@ def test_suite_is_not_published_outside_grading_stack(monkeypatch):
     monkeypatch.setattr(suite_fixture.requests, "Session", start)
     with pytest.raises(RuntimeError, match="dedicated graded E2E"):
         suite_fixture.publish_suite(ADMIN, TASK, "sqlite", [])
+    start.assert_not_called()
+
+
+def test_saved_plan_seed_rejects_other_stacks(monkeypatch):
+    monkeypatch.setenv("GRADED_E2E", "1")
+    monkeypatch.setattr(saved_plan_fixture.config, "BASE_URL", "https://example.test")
+    start = Mock()
+    monkeypatch.setattr(saved_plan_fixture.requests, "Session", start)
+    with pytest.raises(RuntimeError, match="dedicated graded E2E"):
+        saved_plan_fixture.seed_saved_plan(ADMIN, "Fixture plan")
     start.assert_not_called()
