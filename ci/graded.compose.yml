@@ -31,6 +31,12 @@ x-recommendations: &recommendations
   environment: &recommendations-env
     DATABASE_URL: postgres://recommendations:${GRADED_RECOMMENDATIONS_PASSWORD}@recommendations-db:5432/recommendations?sslmode=disable
 
+x-media: &media
+  image: ${GRADED_MEDIA_IMAGE:?run scripts/run_graded_e2e.py}
+  pull_policy: never
+  environment: &media-env
+    DATABASE_URL: postgres://media:${GRADED_MEDIA_PASSWORD}@media-db:5432/media?sslmode=disable
+
 x-judge: &judge
   image: ${GRADED_JUDGE_IMAGE:?run scripts/run_graded_e2e.py}
   pull_policy: never
@@ -223,6 +229,78 @@ services:
         mc admin policy attach fixture suites-writer --user suites-writer
     depends_on:
       minio: {condition: service_healthy}
+  media-buckets:
+    image: *minio
+    entrypoint: ["/bin/sh", "-ec"]
+    environment:
+      <<: *minio-env
+      MC_CONFIG_DIR: /tmp/mc
+      GRADED_MEDIA_S3_SECRET: ${GRADED_MEDIA_S3_SECRET}
+    command:
+      - |
+        mc alias set fixture http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null
+        for bucket in media media-quarantine; do
+          mc mb --ignore-existing "fixture/$$bucket"
+          mc anonymous set none "fixture/$$bucket"
+        done
+        printf '%s' '{"Version":"2012-10-17","Statement":[
+          {"Effect":"Allow","Action":["s3:ListBucket","s3:GetBucketLocation"],
+           "Resource":["arn:aws:s3:::media","arn:aws:s3:::media-quarantine"]},
+          {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],
+           "Resource":["arn:aws:s3:::media/*","arn:aws:s3:::media-quarantine/*"]}
+        ]}' >/tmp/media-policy.json
+        mc admin policy create fixture media-fixture /tmp/media-policy.json
+        mc admin user add fixture fixture-media "$$GRADED_MEDIA_S3_SECRET" >/dev/null
+        mc admin policy attach fixture media-fixture --user fixture-media
+    depends_on:
+      minio: {condition: service_healthy}
+  clamav:
+    image: clamav/clamav@sha256:21622d96b8a7080af7974d99ca60a9e061eff5ff831ed6986d00953fc19ff67f
+    entrypoint: ["/usr/sbin/clamd"]
+    command: ["--config-file=/fixture/clamd.conf"]
+    tmpfs: ["/var/lib/clamav", "/tmp"]
+    configs:
+      - source: media-clamd-conf
+        target: /fixture/clamd.conf
+      - source: media-clamd-signature
+        target: /fixture/fixture.ndb
+    healthcheck:
+      test: ["CMD-SHELL", "echo PING | nc -w 1 127.0.0.1 3310 | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  media-db:
+    <<: *postgres
+    environment:
+      POSTGRES_USER: media
+      POSTGRES_DB: media
+      POSTGRES_PASSWORD: ${GRADED_MEDIA_PASSWORD}
+  media-migrate:
+    <<: *media
+    command: ["migrate", "--dir", "/app/migrations", "up"]
+    depends_on:
+      media-db: {condition: service_healthy}
+  media:
+    <<: *media
+    environment:
+      <<: *media-env
+      HTTP_ADDR: ":8080"
+      MEDIA_GATEWAY_TOKEN: ${GRADED_MEDIA_TOKEN}
+      MEDIA_USERS_TOKEN: ${GRADED_MEDIA_USERS_TOKEN}
+      MEDIA_S3_ENDPOINT: http://minio:9000
+      MEDIA_S3_PUBLIC_ENDPOINT: http://minio:9000
+      MEDIA_S3_ACCESS_KEY: fixture-media
+      MEDIA_S3_SECRET_KEY: ${GRADED_MEDIA_S3_SECRET}
+      MEDIA_CLAMAV_ADDR: clamav:3310
+    depends_on:
+      media-migrate: {condition: service_completed_successfully}
+      media-buckets: {condition: service_completed_successfully}
+      clamav: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
   gojudge:
     <<: *judge
     command: ["-parallelism", "2", "-file-timeout", "2m", "-no-fallback"]
@@ -278,12 +356,14 @@ services:
       RECOMMENDATIONS_URL: http://recommendations:8080
       RECOMMENDATIONS_SERVICE_TOKEN: ${GRADED_RECOMMENDATIONS_SERVICE_TOKEN}
       TASK_HUNTER_TOKEN: ${GRADED_TASK_HUNTER_TOKEN}
+      MEDIA_URL: http://media:8080
       MEDIA_TOKEN: ${GRADED_MEDIA_TOKEN}
       FEED_TOKEN: ${GRADED_FEED_TOKEN}
     depends_on:
       users: {condition: service_healthy}
       tasks: {condition: service_healthy}
       recommendations: {condition: service_healthy}
+      media: {condition: service_healthy}
   test:
     profiles: [test]
     build:
@@ -334,3 +414,7 @@ configs:
           enabled: true
   sandbox-graded-languages:
     content: ${GRADED_LANGUAGES_MANIFEST:?run scripts/run_graded_e2e.py}
+  media-clamd-conf:
+    content: ${GRADED_MEDIA_CLAMD_CONF:?run scripts/run_graded_e2e.py}
+  media-clamd-signature:
+    content: ${GRADED_MEDIA_CLAMD_SIGNATURE:?run scripts/run_graded_e2e.py}
