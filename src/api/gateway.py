@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from src import generate, report
+from src.api.cookie_session import CookieSession
 from src.api.graphql_client import GraphQLClient
 from src.api.learning import LearningGateway, PracticePlan
 from src.api.materials import MaterialGateway
@@ -280,6 +281,9 @@ class Gateway:
     def logout(self, actor: AuthContext) -> bool:
         data = self.gql.execute("logout", _Q["logout"], token=actor.token, capture_body=False)
         return data["logout"]
+
+    def cookie_session(self) -> CookieSession:
+        return CookieSession(self.gql.base_url)
 
     def set_admin_by_username(self, admin: AuthContext, username: str, admin_flag: bool = True) -> dict:
         with report.step("Назначаем роль admin пользователю {username}", username=username):

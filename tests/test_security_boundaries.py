@@ -39,6 +39,36 @@ def test_logout_revokes_only_current_session(api, regular_user):
         asserts.equal(api.current_user_id(regular_user), regular_user.user_id, "Первая сессия не отозвана")
 
 
+@pytest.mark.auth
+@pytest.mark.skipif(os.getenv("GRADED_E2E") != "1", reason="Нужен изолированный контур cookie-сессий")
+@allure.title("Cookie-сессия восстанавливается после потери access cookie и закрывается при выходе")
+def test_cookie_session_refresh_and_logout(api, regular_user):
+    password = regular_user.password
+    if password is None:
+        pytest.fail("В фикстуре нет пароля для повторного входа")
+
+    with api.cookie_session() as session:
+        with report.step("Входим с адреса Gateway и открываем профиль по cookie"):
+            asserts.equal(session.login(regular_user.email, password), regular_user.user_id, "Вошли в свой аккаунт")
+            asserts.is_true(session.has_http_only_lax_cookies(), "Обе cookie используют HttpOnly и SameSite=Lax")
+            asserts.equal(session.current_user_id(), regular_user.user_id, "Профиль доступен без Bearer-токена")
+
+        with report.step("Восстанавливаем сессию, когда access cookie больше нет"):
+            asserts.is_true(session.restore_from_refresh_cookie(), "Выдана новая пара cookie, ответ содержит срок")
+            asserts.is_true(session.has_http_only_lax_cookies(), "Атрибуты новых cookie не изменились")
+            asserts.equal(session.current_user_id(), regular_user.user_id, "Открывается тот же профиль")
+
+        with report.step("После выхода в клиенте нет сессионных cookie"):
+            asserts.is_true(session.logout(), "Gateway подтвердил выход")
+            asserts.is_false(session.has_session_cookie(), "Обе cookie очищены")
+            with pytest.raises(HttpError) as denied:
+                session.current_user_id()
+            asserts.equal(denied.value.response, {"errors": [{"extensions": {"code": "UNAUTHENTICATED"}}]},
+                          "Профиль недоступен, ошибка не раскрывает детали")
+
+    asserts.equal(api.current_user_id(regular_user), regular_user.user_id, "Отдельная сессия не закрылась")
+
+
 @pytest.mark.tasks
 @pytest.mark.progress
 @allure.title("Два студента видят только свои решения одной задачи")
