@@ -16,6 +16,7 @@ from typing import Any
 import yaml
 
 if __package__:
+    from . import graded_kafka
     from .capacity_resources import sample_resources
     from .check_evidence import verify_evidence
     from .checked_output import run_checked_output
@@ -29,6 +30,7 @@ if __package__:
     )
     from .restart_recovery import BACKLOG_BURST, DISK_MIB, DISK_MOUNT, restart_recovery
 else:
+    import graded_kafka
     from capacity_resources import sample_resources
     from check_evidence import verify_evidence
     from checked_output import run_checked_output
@@ -140,7 +142,7 @@ def sqlite_manifest(path: Path) -> str:
     return yaml.safe_dump(manifest, sort_keys=False)
 
 
-def validate_stack(model: dict[str, Any], evidence: Path) -> None:
+def validate_stack(model: dict[str, Any], evidence: Path, *, kafka_files: dict[str, str] | None = None) -> None:
     networks = model["networks"]
     if set(networks) != {"default", "judge"} or any(
         network.get("internal") is not True or network.get("external") for network in networks.values()
@@ -148,9 +150,17 @@ def validate_stack(model: dict[str, Any], evidence: Path) -> None:
         raise RuntimeError("Graded E2E networks must be private to the project")
     if model.get("volumes"):
         raise RuntimeError("Graded E2E cannot use persistent volumes")
-    allowed_configs = {source for mounts in _INLINE_CONFIGS.values() for source in mounts}
+    config_targets = {name: mounts.copy() for name, mounts in _INLINE_CONFIGS.items()}
+    if kafka_files:
+        for name, mounts in graded_kafka.CONFIGS.items():
+            config_targets.setdefault(name, {}).update(mounts)
+    allowed_configs = {source for mounts in config_targets.values() for source in mounts}
     for name, source in model.get("configs", {}).items():
-        if name not in allowed_configs or not source.get("content") or set(source) - {"name", "content"}:
+        if kafka_files and name in kafka_files:
+            if (set(source) - {"name", "file"} or "file" not in source
+                    or Path(source["file"]).resolve() != Path(kafka_files[name]).resolve()):
+                raise RuntimeError("Unexpected Kafka fixture config file")
+        elif name not in allowed_configs or not source.get("content") or set(source) - {"name", "content"}:
             raise RuntimeError("Graded E2E config must be inline")
     for name, service in model["services"].items():
         environment = service.get("environment") or {}
@@ -176,7 +186,7 @@ def validate_stack(model: dict[str, Any], evidence: Path) -> None:
         elif service.get("privileged"):
             raise RuntimeError(f"Only the judge can be privileged, not {name}")
         for source in service.get("configs", ()):
-            expected = _INLINE_CONFIGS.get(name, {}).get(source["source"])
+            expected = config_targets.get(name, {}).get(source["source"])
             if expected is None or expected != source.get("target"):
                 raise RuntimeError(f"Unexpected config mount in graded E2E service {name}")
         for mount in service.get("volumes", ()):
@@ -195,6 +205,7 @@ def main() -> int:
     parser.add_argument("--workspace", type=Path, default=ROOT.parent, help="Directory with Overmindv Git clones")
     parser.add_argument("--release-manifest", type=Path, help="Use published candidate images instead of building services")
     workload = parser.add_mutually_exclusive_group()
+    workload.add_argument("--kafka-tls", action="store_true", help="Run Python/Go with named Tasks and Recommendations clients")
     workload.add_argument("--capacity", action="store_true", help="Run the bounded workload instead of the default scenarios")
     workload.add_argument("--broker-recovery", action="store_true", help="Restart Kafka in the isolated graded stack")
     workload.add_argument("--db-recovery", action="store_true", help="Restart the Tasks DB in the isolated graded stack")
@@ -205,6 +216,8 @@ def main() -> int:
         help="Set private IPv4 subnets if Docker's default address pools are exhausted",
     )
     args = parser.parse_args()
+    if args.release_manifest and args.kafka_tls:
+        parser.error("--kafka-tls requires the source-built fixture")
     if args.release_manifest and (args.broker_recovery or args.db_recovery or args.backlog or args.disk_recovery):
         parser.error("--release-manifest supports the Python/Go suite and --capacity")
     if args.subnets is not None:
@@ -274,6 +287,11 @@ def main() -> int:
         **credentials,
         "GRADED_EVIDENCE_DIR": str(evidence),
     }
+    kafka_overrides, kafka_values, kafka_secrets = {}, {}, []
+    if args.kafka_tls:
+        archive_source(workspace, run_dir, "infra", graded_kafka.INFRA_REVISION, *graded_kafka.SOURCE_PATHS)
+        kafka_overrides, kafka_values, kafka_secrets = graded_kafka.prepare(run_dir / "infra", run_dir / "kafka")
+        env.update(kafka_values)
     project = "ovm-graded-" + secrets.token_hex(8)
     if output("docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}"):
         raise SystemExit("The generated Compose project already exists")
@@ -288,6 +306,8 @@ def main() -> int:
         str(ROOT / "ci/graded.compose.yml"),
     ]
     overrides = {"services": {name: spec.copy() for name, spec in release_services.items()}} if release else {}
+    if args.kafka_tls:
+        overrides.update(kafka_overrides)
     if args.subnets is not None:
         overrides["networks"] = {
             name: {"ipam": {"config": [{"subnet": str(subnet)}]}}
@@ -306,14 +326,16 @@ def main() -> int:
         override.write_text(json.dumps(overrides), encoding="utf-8")
         compose.extend(("-f", str(override)))
     model = json.loads(subprocess.check_output([*compose, "--profile", "test", "config", "--format", "json"], env=env))
-    validate_stack(model, evidence)
+    validate_stack(model, evidence, kafka_files=graded_kafka.config_files(kafka_values) if args.kafka_tls else None)
+    if args.kafka_tls:
+        graded_kafka.validate(model, kafka_values)
     if release:
         validate_release_stack(model["services"], release_services)
         tests_commit = output("git", "-C", str(ROOT), "rev-parse", "HEAD")
         tests_dirty = bool(output("git", "-C", str(ROOT), "status", "--porcelain"))
         expected_images = prepare_images(release)
     try:
-        secrets_to_check = list(credentials.values())
+        secrets_to_check = [*credentials.values(), *kafka_secrets]
         command = [*compose, "run", "--build", "--rm", "-T"]
         resources = evidence / "capacity-resources.json"
         monitor = nullcontext()
@@ -348,13 +370,16 @@ def main() -> int:
                 f"tests/test_programming_flow.py::{test}",
             ))
             print(f"Running graded {target} recovery", flush=True)
-        elif release:
+        elif release or args.kafka_tls:
             release_cases = tuple(f"test_samples_and_graded_on_the_real_judge[{lang}]" for lang in ("python", "go"))
+            if args.kafka_tls:
+                command.extend(("-e", "GRADED_KAFKA_TLS=1"))
             command.extend((
                 "test", "python", "-m", "pytest", "--tb=short", *junit_args,
                 *(f"tests/test_programming_flow.py::{case}" for case in release_cases),
             ))
-            print("Running Python and Go on published release images", flush=True)
+            print("Checking named Kafka clients" if args.kafka_tls else
+                  "Running Python and Go on published release images", flush=True)
         else:
             command.append("test")
             print("Running graded scenarios", flush=True)
@@ -366,7 +391,13 @@ def main() -> int:
             raise RuntimeError("Capacity scenario did not produce resource measurements")
         if release and junit.is_file():
             additional.append(junit)
+        kafka_receipt = None
+        if args.kafka_tls and result == 0:
+            kafka_receipt = graded_kafka.verify_outcomes(compose, env, evidence)
+            additional.extend(evidence / f"kafka-outcomes-{language}.json" for language in ("python", "go"))
         verify_evidence([evidence / "allure", *(path for path in additional if path.is_file())], secrets_to_check)
+        if kafka_receipt is not None:
+            (evidence / "kafka-services.json").write_text(json.dumps(kafka_receipt, indent=2), encoding="utf-8")
         if release and result == 0:
             verify_scenarios(junit, release_cases)
             observed = observe_images(project, expected_images)
