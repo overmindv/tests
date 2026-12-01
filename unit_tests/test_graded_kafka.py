@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID
 
@@ -13,9 +14,11 @@ from scripts.run_graded_e2e import validate_stack
 
 
 @pytest.fixture
-def fixture():
+def fixture(tmp_path):
     values = {kafka.credential_key(role): f"{i:064x}" for i, role in enumerate(kafka._CREDENTIALS, 101)}
-    values.update({f"GRADED_KAFKA_{name.upper()}": f"/fixture/{name}" for name in ("ca", "broker", "start", "topics")})
+    values.update({f"GRADED_KAFKA_{name.upper().replace('-', '_')}": str(tmp_path / name) for name in kafka.FILES})
+    (tmp_path / "worker-user").write_text("sandbox", encoding="ascii")
+    (tmp_path / "worker-password").write_text("b" * 64, encoding="ascii")
     services = {
         name: {
             "environment": {},
@@ -31,8 +34,30 @@ def fixture():
     services["kafka-topics"]["read_only"] = True
     services["kafka-topics"]["environment"].update(
         {
+            "OVM_KAFKA_FEED_TLS": "true",
+            "OVM_KAFKA_CONTENT_TLS": "true",
+            "OVM_KAFKA_SANDBOX_TLS": "true",
             "OVM_KAFKA_TASKS_TLS": "true",
             "OVM_KAFKA_RECOMMENDATIONS_TLS": "true",
+            "OVM_KAFKA_FINALIZED": "true",
+        }
+    )
+    services["kafka"]["environment"].update(
+        {
+            "KAFKA_LISTENERS": "CONTROLLER://127.0.0.1:9093,REPLICA://127.0.0.1:9095,SECURE://:9094",
+            "KAFKA_ADVERTISED_LISTENERS": "REPLICA://127.0.0.1:9095,SECURE://kafka:9094",
+            "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP": "CONTROLLER:SASL_PLAINTEXT,REPLICA:SASL_PLAINTEXT,SECURE:SASL_SSL",
+        }
+    )
+    services["content"] = {"environment": {"KAFKA_ENABLED": "false"}}
+    services["sandbox"]["environment"].update(
+        {
+            "SANDBOX_KAFKA_BROKERS": "kafka:9094",
+            "SANDBOX_KAFKA_SECURITY_PROTOCOL": "SASL_SSL",
+            "SANDBOX_KAFKA_TLS_CA_FILE": "/run/kafka/ca.pem",
+            "SANDBOX_KAFKA_SASL_MECHANISM": "SCRAM-SHA-256",
+            "SANDBOX_KAFKA_SASL_USERNAME_FILE": "/run/kafka/worker/username",
+            "SANDBOX_KAFKA_SASL_PASSWORD_FILE": "/run/kafka/worker/password",
         }
     )
     services["tasks"]["environment"]["TASKS_LEARNING_OUTCOMES_ENABLED"] = "true"
@@ -53,10 +78,7 @@ def fixture():
     model = {
         "services": services,
         "networks": {name: {"internal": True} for name in ("default", "judge")},
-        "configs": {
-            f"graded-kafka-{name}": {"file": values[f"GRADED_KAFKA_{name.upper()}"]}
-            for name in ("ca", "broker", "start", "topics")
-        },
+        "configs": {name: {"file": path} for name, path in kafka.config_files(values).items()},
     }
     return model, values
 
@@ -120,7 +142,17 @@ def test_kafka_file_allowlist_cannot_be_replaced_by_inline_scripts(fixture, tmp_
         validate_stack(model, tmp_path, kafka_files=kafka.config_files(values))
 
 
-@pytest.mark.parametrize("change", ["read_only", "OVM_KAFKA_TASKS_TLS", "OVM_KAFKA_RECOMMENDATIONS_TLS"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "read_only",
+        "OVM_KAFKA_FEED_TLS",
+        "OVM_KAFKA_CONTENT_TLS",
+        "OVM_KAFKA_SANDBOX_TLS",
+        "OVM_KAFKA_TASKS_TLS",
+        "OVM_KAFKA_RECOMMENDATIONS_TLS",
+    ],
+)
 def test_provisioning_cannot_weaken_the_filesystem_or_named_acls(fixture, change):
     model, values = fixture
     service = model["services"]["kafka-topics"]
@@ -130,6 +162,81 @@ def test_provisioning_cannot_weaken_the_filesystem_or_named_acls(fixture, change
         service["environment"][change] = "false"
     with pytest.raises(RuntimeError, match="read-only"):
         kafka.validate(model, values)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("KAFKA_LISTENERS", "SECURE://:9094,INTERNAL://:9092"),
+        ("KAFKA_ADVERTISED_LISTENERS", "SECURE://kafka:9094,INTERNAL://kafka:9092"),
+        ("KAFKA_LISTENER_SECURITY_PROTOCOL_MAP", "INTERNAL:PLAINTEXT,SECURE:SASL_SSL"),
+    ],
+)
+def test_final_fixture_cannot_reopen_the_legacy_listener(fixture, field, value):
+    model, values = fixture
+    model["services"]["kafka"]["environment"][field] = value
+    with pytest.raises(RuntimeError, match="TLS-only"):
+        kafka.validate(model, values)
+
+
+def test_final_acl_cleanup_cannot_be_disabled(fixture):
+    model, values = fixture
+    model["services"]["kafka-topics"]["environment"]["OVM_KAFKA_FINALIZED"] = "false"
+    with pytest.raises(RuntimeError, match="TLS-only"):
+        kafka.validate(model, values)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("SANDBOX_KAFKA_BROKERS", "kafka:9092"),
+        ("SANDBOX_KAFKA_SECURITY_PROTOCOL", "PLAINTEXT"),
+        ("SANDBOX_KAFKA_TLS_CA_FILE", ""),
+        ("SANDBOX_KAFKA_SASL_MECHANISM", "PLAIN"),
+        ("SANDBOX_KAFKA_SASL_USERNAME_FILE", "/foreign/username"),
+        ("SANDBOX_KAFKA_SASL_PASSWORD_FILE", "/foreign/password"),
+    ],
+)
+def test_worker_cannot_disable_scram_or_replace_credential_files(fixture, field, value):
+    model, values = fixture
+    model["services"]["sandbox"]["environment"][field] = value
+    with pytest.raises(RuntimeError, match="SCRAM TLS"):
+        kafka.validate(model, values)
+
+
+def test_worker_cannot_use_an_admin_identity(fixture):
+    model, values = fixture
+    Path(values["GRADED_KAFKA_WORKER_USER"]).write_text("catalog_admin", encoding="ascii")
+    with pytest.raises(RuntimeError, match="identity"):
+        kafka.validate(model, values)
+
+
+def test_worker_password_cannot_enter_any_service_environment(fixture):
+    model, values = fixture
+    password = Path(values["GRADED_KAFKA_WORKER_PASSWORD"]).read_text(encoding="ascii")
+    model["services"]["sandbox"]["environment"]["UNEXPECTED"] = password
+    with pytest.raises(RuntimeError, match="only be supplied as a file"):
+        kafka.validate(model, values)
+
+
+@pytest.mark.parametrize("service", ["content", "feed"])
+def test_final_receipt_cannot_include_unverified_activity_clients(fixture, service):
+    model, values = fixture
+    model["services"][service] = {"environment": {"KAFKA_ENABLED": "true"}}
+    with pytest.raises(RuntimeError, match="outside the programming fixture"):
+        kafka.validate(model, values)
+
+
+def test_worker_secret_file_cannot_be_mounted_into_the_executor(fixture, tmp_path):
+    model, values = fixture
+    model["services"]["gojudge"] = {
+        "privileged": True,
+        "read_only": True,
+        "networks": {"judge": {}},
+        "configs": [{"source": "graded-kafka-worker-password", "target": "/run/kafka/worker/password"}],
+    }
+    with pytest.raises(RuntimeError, match="Unexpected config"):
+        validate_stack(model, tmp_path, kafka_files=kafka.config_files(values))
 
 
 @pytest.mark.parametrize(
@@ -173,8 +280,36 @@ def test_service_evidence_requires_the_actual_recommendations_projection(tmp_pat
     monkeypatch.setattr(kafka.subprocess, "run", run)
     result = kafka.verify_outcomes(["docker", "compose", "-p", "isolated"], {}, tmp_path)
     assert result["graded_outcomes"] == result["recommendations_outcomes"] == 8
-    assert run.call_args.args[0][:7] == ["docker", "compose", "-p", "isolated", "exec", "-T", "recommendations-db"]
-    assert run.call_args.kwargs["timeout"] == 10
+    assert result["legacy_listener"] == "closed"
+    assert result["clients"] == ["entities", "tasks", "recommendations", "sandbox"]
+    first, probe = run.call_args_list
+    assert first.args[0][:7] == ["docker", "compose", "-p", "isolated", "exec", "-T", "recommendations-db"]
+    assert first.kwargs["timeout"] == 10
+    assert probe.args[0][4:] == [
+        "run",
+        "--rm",
+        "--no-deps",
+        "-T",
+        "--entrypoint",
+        "python",
+        "test",
+        "-c",
+        kafka.FINAL_LISTENER_PROBE,
+    ]
+    assert probe.kwargs["timeout"] == 30
+
+
+def test_failed_network_probe_never_produces_a_success_receipt(tmp_path, monkeypatch):
+    expected = outcomes(tmp_path)
+    run = Mock(
+        side_effect=[
+            subprocess.CompletedProcess([], 0, stdout=json.dumps(expected)),
+            subprocess.CompletedProcess([], 1),
+        ]
+    )
+    monkeypatch.setattr(kafka.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="network probe failed"):
+        kafka.verify_outcomes(["docker", "compose"], {}, tmp_path)
 
 
 def test_skipped_scenarios_cannot_produce_a_success_receipt(tmp_path):
