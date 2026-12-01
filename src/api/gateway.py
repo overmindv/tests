@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from src import generate, report
+from src.api.catalog import CatalogGateway
 from src.api.cookie_session import CookieSession
 from src.api.graphql_client import GraphQLClient
 from src.api.learning import LearningGateway, PracticePlan
@@ -251,6 +252,7 @@ class Gateway:
 
     def __init__(self, client: GraphQLClient | None = None) -> None:
         self.gql = client or GraphQLClient()
+        self.catalog = CatalogGateway(self.gql)
         self.learning = LearningGateway(self.gql)
         self.materials = MaterialGateway(self.gql)
         self.media = MediaGateway(self.gql)

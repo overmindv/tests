@@ -222,6 +222,7 @@ def main() -> int:
     workload.add_argument("--db-recovery", action="store_true", help="Restart the Tasks DB in the isolated graded stack")
     workload.add_argument("--backlog", action="store_true", help="Measure the request lag across a Sandbox restart")
     workload.add_argument("--disk-recovery", action="store_true", help="Fill only a bounded test outbox tablespace")
+    workload.add_argument("--pilot-course", action="store_true", help="Import the approved course in an isolated catalog")
     parser.add_argument(
         "--subnets", type=IPv4Network, nargs=2, metavar=("DEFAULT", "JUDGE"),
         help="Set private IPv4 subnets if Docker's default address pools are exhausted",
@@ -231,6 +232,8 @@ def main() -> int:
         parser.error("--production-suites requires --release-manifest")
     if args.release_manifest and args.kafka_tls:
         parser.error("--kafka-tls requires the source-built fixture")
+    if args.release_manifest and args.pilot_course:
+        parser.error("--pilot-course requires the source-built fixture")
     if args.release_manifest and (args.broker_recovery or args.db_recovery or args.backlog or args.disk_recovery):
         parser.error("--release-manifest supports the Python/Go suite and --capacity")
     if args.subnets is not None:
@@ -263,6 +266,10 @@ def main() -> int:
         refs, images = build_images(workspace, run_dir)
         languages = sqlite_manifest(languages_path)
     (evidence / "images.json").write_text(json.dumps({"sources": refs, "images": images}, indent=2), encoding="utf-8")
+    if args.pilot_course:
+        fixture = run_dir / "entities/examples/pilot/algorithms-learning-metadata.json"
+        archive_source(workspace, run_dir, "entities", refs["entities"], "examples/pilot/algorithms-learning-metadata.json")
+        (evidence / "course-pilot-input.json").write_bytes(fixture.read_bytes())
     env_file = run_dir / "compose.env"
     env_file.touch()
     credentials = {
@@ -372,7 +379,14 @@ def main() -> int:
         release_cases = ()
         junit = evidence / "release-junit.xml"
         junit_args = ("--junitxml=/evidence/release-junit.xml",) if release else ()
-        if args.capacity:
+        if args.pilot_course:
+            additional = [evidence / "course-pilot.json", evidence / "course-pilot-input.json"]
+            command.extend((
+                "-e", "GRADED_COURSE_PILOT=1", "test", "python", "-m", "pytest", "--tb=short",
+                "tests/test_course_pilot.py::test_approved_course_import_and_plan",
+            ))
+            print("Running the approved local course pilot", flush=True)
+        elif args.capacity:
             monitor = sample_resources(project, resources)
             additional = [evidence / "capacity.json", resources]
             command.extend((

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from src import generate
+from src.api.catalog import LearningMetadata
 
 if TYPE_CHECKING:
     from src.api.gateway import AuthContext
@@ -72,6 +73,7 @@ class TopicInsight(_LearningResponse):
     minimumMinutes: int
     blockedBy: list[Topic]
     nextAction: str
+    learningMetadata: LearningMetadata | None = None
 
 
 class PracticeSchedule(PracticePlan):
@@ -129,12 +131,16 @@ class SavedPlan(SavedPlanSummary):
 
 _PRACTICE_ITEM = "taskId taskVersionId topicId title difficulty taskType estimatedMinutes reasonCode"
 _PRACTICE = f"policyVersion totalMinutes warnings items {{ {_PRACTICE_ITEM} }}"
-_SCHEDULE = (
+_SCHEDULE_BASE = (
     f"{_PRACTICE} aiStatus requestedSessions totalPlannedMinutes"
     f" sessions {{ number totalMinutes items {{ {_PRACTICE_ITEM} }} }}"
-    " topicInsights { topicId title isTarget acceptedTasks failedTasks eligibleTasks plannedTasks"
-    " remainingToReadiness recommendedDifficulty minimumMinutes blockedBy { id title } nextAction }"
 )
+_INSIGHT = (
+    "topicId title isTarget acceptedTasks failedTasks eligibleTasks plannedTasks"
+    " remainingToReadiness recommendedDifficulty minimumMinutes blockedBy { id title } nextAction"
+)
+_SCHEDULE = f"{_SCHEDULE_BASE} topicInsights {{ {_INSIGHT} }}"
+_SCHEDULE_METADATA = f"{_SCHEDULE_BASE} topicInsights {{ {_INSIGHT} learningMetadata {{ estimatedMinutes outcomes }} }}"
 _GOAL = "topics { id title status } minutes sessionCount revision"
 _MATERIAL = "id title url action minutes"
 _PREVIEW = f"aiStatus topics {{ id title }} materials {{ {_MATERIAL} }} practice {{ {_SCHEDULE} }} warnings"
@@ -177,12 +183,13 @@ class LearningGateway:
         *,
         session_count: int | None = None,
         goal: str | None = None,
+        with_metadata: bool = False,
     ) -> PracticeSchedule:
         return self._call(
             actor,
             "query",
             "practicePlan",
-            _SCHEDULE,
+            _SCHEDULE_METADATA if with_metadata else _SCHEDULE,
             PracticeSchedule.model_validate,
             _SCHEDULE_ARGS,
             topicIds=topic_ids,
