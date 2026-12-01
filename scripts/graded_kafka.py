@@ -10,8 +10,12 @@ from uuid import UUID
 
 import yaml
 
-INFRA_REVISION = "e76f7bad3a1eee818fc7b51d792dca8750743854"
-OVERLAYS = ("catalog", "tasks", "recommendations", "sandbox")
+INFRA_REVISION = "20b559496fa8859e0b988359ccb56c28426d81e3"
+SOURCE_REVISIONS = {
+    "content": "4f6959b2c5d91ebe0ff894e7f133d13b5e660c06",
+    "feed": "eb93e392b5bb89e93fb048b0f039bc62cdbcfdef",
+}
+OVERLAYS = ("catalog", "tasks", "recommendations", "sandbox", "content", "feed")
 FILES = ("ca", "broker", "start", "topics", "worker-user", "worker-password")
 SOURCE_PATHS = (
     "scripts/kafka/catalog-tls.sh",
@@ -36,7 +40,7 @@ CONFIGS = {
         "graded-kafka-worker-user": "/run/kafka/worker/username",
         "graded-kafka-worker-password": "/run/kafka/worker/password",
     },
-    **{name: {"graded-kafka-ca": "/run/kafka/ca.pem"} for name in ("entities", "tasks", "recommendations")},
+    **{name: {"graded-kafka-ca": "/run/kafka/ca.pem"} for name in ("entities", "tasks", "recommendations", "content", "feed")},
 }
 _CREDENTIALS = {
     "BROKER": (),
@@ -44,6 +48,8 @@ _CREDENTIALS = {
     "ENTITIES": (("entities", "KAFKA_SASL_PASSWORD"),),
     "TASKS": (("tasks", "KAFKA_SASL_PASSWORD"),),
     "RECOMMENDATIONS": (("recommendations", "KAFKA_SASL_PASSWORD"),),
+    "CONTENT": (("content", "KAFKA_SASL_PASSWORD"),),
+    "FEED": (("feed", "KAFKA_SASL_PASSWORD"),),
 }
 _PRIVATE_KEY_MARKERS = ("-----BEGIN PRIVATE KEY-----", "-----BEGIN EC PRIVATE KEY-----")
 FINAL_LISTENER_PROBE = """import socket
@@ -157,6 +163,58 @@ def prepare(infra: Path, directory: Path) -> tuple[dict, dict, list[str]]:
                     current.setdefault(key, {}).update(value)
                 else:
                     current[key] = value
+    feed_image = "${GRADED_FEED_IMAGE:?pinned Feed image required}"
+    feed_database = "postgres://feed:${GRADED_FEED_PASSWORD}@feed-db:5432/feed?sslmode=disable"
+    base = yaml.safe_load((Path(__file__).resolve().parents[1] / "ci/graded.compose.yml").read_text(encoding="utf-8"))
+    services["feed-db"] = {
+        **base["x-postgres"],
+        "environment": {"POSTGRES_USER": "feed", "POSTGRES_DB": "feed", "POSTGRES_PASSWORD": "${GRADED_FEED_PASSWORD}"},
+    }
+    services["feed-migrate"] = {
+        "image": feed_image,
+        "pull_policy": "never",
+        "environment": {"DATABASE_URL": feed_database},
+        "command": ["migrate", "--dir", "/app/migrations", "up"],
+        "depends_on": {"feed-db": {"condition": "service_healthy"}},
+    }
+    services["feed"].update(
+        {
+            "image": feed_image,
+            "pull_policy": "never",
+            "depends_on": {
+                "feed-migrate": {"condition": "service_completed_successfully"},
+                "kafka-topics": {"condition": "service_completed_successfully"},
+            },
+            "healthcheck": {
+                "test": ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/ready"],
+                "interval": "2s",
+                "timeout": "3s",
+                "retries": 30,
+            },
+        }
+    )
+    services["feed"]["environment"].update(
+        {
+            "DATABASE_URL": feed_database,
+            "HTTP_ADDR": ":8080",
+            "ENV": "production",
+            "FEED_GATEWAY_TOKEN": "${GRADED_FEED_TOKEN}",
+            "KAFKA_CONTENT_MATERIAL_TOPIC": "content.material.v1",
+            "FEED_MATERIAL_CARDS_ENABLED": "true",
+        }
+    )
+    services["content"]["environment"].update(
+        {
+            "KAFKA_ENABLED": "true",
+            "KAFKA_OUTBOX_POLL_INTERVAL": "100ms",
+            "CONTENT_ACTIVITY_ENABLED": "true",
+            "ENV": "production",
+        }
+    )
+    services["api-gateway"] = {
+        "environment": {"FEED_URL": "http://feed:8080"},
+        "depends_on": {"feed": {"condition": "service_healthy"}},
+    }
     for name, targets in CONFIGS.items():
         services[name]["configs"] = [{"source": source, "target": target} for source, target in targets.items()]
     services["kafka-topics"]["environment"].update(
@@ -194,8 +252,11 @@ def validate(model: dict, values: dict) -> None:
         != "CONTROLLER:SASL_PLAINTEXT,REPLICA:SASL_PLAINTEXT,SECURE:SASL_SSL"
     ):
         raise RuntimeError("Kafka fixture requires the final TLS-only listener profile")
-    if "feed" in services or services["content"]["environment"].get("KAFKA_ENABLED") != "false":
-        raise RuntimeError("Feed and Content Kafka are outside the programming fixture")
+    if services.get("feed", {}).get("environment", {}).get("KAFKA_CONTENT_MATERIAL_TOPIC") != "content.material.v1" or (
+        services["content"]["environment"].get("KAFKA_ENABLED") != "true"
+        or services["content"]["environment"].get("CONTENT_ACTIVITY_ENABLED") != "true"
+    ):
+        raise RuntimeError("All six Kafka clients and Content activity must be enabled")
     if services["tasks"]["environment"].get("TASKS_LEARNING_OUTCOMES_ENABLED") != "true" or (
         services["recommendations"]["environment"].get("RECOMMENDATIONS_LEARNING_EVIDENCE_ENABLED") != "true"
     ):
@@ -213,7 +274,7 @@ def validate(model: dict, values: dict) -> None:
         }
         if found != {("kafka", key), *peers}:
             raise RuntimeError("Fixture Kafka credential reached an unexpected service")
-    for name in ("entities", "tasks", "recommendations"):
+    for name in ("entities", "tasks", "recommendations", "content", "feed"):
         expected = {
             "KAFKA_BOOTSTRAP_SERVERS": "kafka:9094",
             "KAFKA_TLS_ENABLED": "true",
@@ -222,7 +283,7 @@ def validate(model: dict, values: dict) -> None:
             "KAFKA_SASL_USERNAME": name,
             "KAFKA_TLS_CA_FILE": "/run/kafka/ca.pem",
         }
-        if name in {"tasks", "recommendations"}:
+        if name in {"tasks", "recommendations", "content", "feed"}:
             expected["ENV"] = "production"
         if any(services[name]["environment"].get(key) != value for key, value in expected.items()):
             raise RuntimeError("Fixture Kafka client does not use verified TLS")

@@ -16,7 +16,7 @@ from typing import Any
 import yaml
 
 if __package__:
-    from . import graded_kafka, graded_suites
+    from . import graded_activity, graded_kafka, graded_suites
     from .capacity_resources import sample_resources
     from .check_evidence import verify_evidence
     from .checked_output import run_checked_output
@@ -30,6 +30,7 @@ if __package__:
     )
     from .restart_recovery import BACKLOG_BURST, DISK_MIB, DISK_MOUNT, restart_recovery
 else:
+    import graded_activity
     import graded_kafka
     import graded_suites
     from capacity_resources import sample_resources
@@ -104,15 +105,19 @@ def archive_source(workspace: Path, run_dir: Path, repo: str, sha: str, *paths: 
         snapshot.extractall(run_dir / repo, filter="data")
 
 
-def build_images(workspace: Path, run_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
+def build_images(workspace: Path, run_dir: Path, *, kafka_tls: bool = False) -> tuple[dict[str, str], dict[str, str]]:
     entries = json.loads((ROOT / "ci/graded-refs.json").read_text(encoding="utf-8"))
     refs = {item["repository"]: item["revision"] for item in entries}
     if len(entries) != len(refs) or set(refs) != {repo for _, repo, _ in SERVICE_IMAGES.values()}:
         raise SystemExit("graded-refs.json does not match the service list")
+    service_images = SERVICE_IMAGES.copy()
+    if kafka_tls:
+        refs.update(graded_kafka.SOURCE_REVISIONS)
+        service_images["FEED"] = ("feed", "feed", "Dockerfile")
     for repo, sha in refs.items():
         archive_source(workspace, run_dir, repo, sha)
     images = {}
-    for variable, (name, repo, dockerfile) in SERVICE_IMAGES.items():
+    for variable, (name, repo, dockerfile) in service_images.items():
         sha = refs[repo]
         context = run_dir / repo
         tag = f"ovm257-test/{name}:{sha[:7]}"
@@ -263,7 +268,7 @@ def main() -> int:
         }
         languages = languages_path.read_text(encoding="utf-8")
     else:
-        refs, images = build_images(workspace, run_dir)
+        refs, images = build_images(workspace, run_dir, kafka_tls=args.kafka_tls)
         languages = sqlite_manifest(languages_path)
     (evidence / "images.json").write_text(json.dumps({"sources": refs, "images": images}, indent=2), encoding="utf-8")
     if args.pilot_course:
@@ -294,6 +299,7 @@ def main() -> int:
             "CONTENT_PASSWORD",
             "CONTENT_TOKEN",
             "FEED_TOKEN",
+            "FEED_PASSWORD",
         )
     }
     credentials["GRADED_ADMIN_PASSWORD"] = "Aa9!" + secrets.token_urlsafe(24)
@@ -421,6 +427,8 @@ def main() -> int:
                 "test", "python", "-m", "pytest", "--tb=short", *junit_args,
                 *(f"tests/test_programming_flow.py::{case}" for case in release_cases),
             ))
+            if args.kafka_tls:
+                command.append("tests/test_kafka_activity.py::test_feed_and_content_delivery")
             print("Checking named Kafka clients" if args.kafka_tls else
                   "Running Python and Go on published release images", flush=True)
         else:
@@ -437,7 +445,11 @@ def main() -> int:
         kafka_receipt = None
         if args.kafka_tls and result == 0:
             kafka_receipt = graded_kafka.verify_outcomes(compose, env, evidence)
+            kafka_receipt["activity"] = graded_activity.verify_restart(compose, env, kafka_values, evidence)
+            kafka_receipt["clients"] = list(graded_activity.CLIENTS)
             additional.extend(evidence / f"kafka-outcomes-{language}.json" for language in ("python", "go"))
+            additional.extend(evidence / f"kafka-before-outcomes-{language}.json" for language in ("python", "go"))
+            additional.extend(evidence / f"kafka-activity-{phase}.json" for phase in ("before", "after"))
         verify_evidence([evidence / "allure", *(path for path in additional if path.is_file())], secrets_to_check)
         if kafka_receipt is not None:
             (evidence / "kafka-services.json").write_text(json.dumps(kafka_receipt, indent=2), encoding="utf-8")
