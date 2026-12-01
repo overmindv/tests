@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from src import generate, report
 from src.api.catalog import CatalogGateway
 from src.api.cookie_session import CookieSession
+from src.api.feed import FeedGateway
 from src.api.graphql_client import GraphQLClient
 from src.api.learning import LearningGateway, PracticePlan
 from src.api.materials import MaterialGateway
@@ -255,6 +256,7 @@ class Gateway:
         self.catalog = CatalogGateway(self.gql)
         self.learning = LearningGateway(self.gql)
         self.materials = MaterialGateway(self.gql)
+        self.feed = FeedGateway(self.gql)
         self.media = MediaGateway(self.gql)
 
     # ----------------------------------- Auth ---------------------------------

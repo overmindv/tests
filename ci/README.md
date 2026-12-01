@@ -113,3 +113,37 @@ START_TOPIC initially, PRACTICE_GAP after a stored wrong answer, and exclusion o
 the solved task with NEXT_CHALLENGE after acceptance. An unavailable recommendation
 service cannot pass this scenario. This is API coverage; the browser journey still
 covers author publication and student answers/history, not the `/practice` page.
+
+## Именные Kafka-клиенты
+
+Для отдельной транспортной проверки нужны соседние checkout закрепленных
+коммитов сервисов, Docker Compose и OpenSSL:
+
+```sh
+python3 scripts/run_graded_e2e.py --workspace /path/to/overmindv --kafka-tls
+```
+
+Если сети Docker пересекаются с выбранными подсетями, передайте две свободные
+сети через `--subnets`. Общий брокер и рабочие БД этот запуск не использует.
+
+TLS-режим запускает Entities, Tasks, Recommendations, Sandbox, Content и Feed.
+Проверяются Python/Go, события каталога и задач в Feed, а также реальные события
+черновика и ревизии Content в Kafka. Проверка черновика не заменяет приемку
+ревью и публикации материала. Затем все шесть клиентов перезапускаются,
+сценарии повторяются, сравниваются offsets и ID старой карточки Feed.
+Перед записью Content проверяется чтение каталога через gRPC Gateway с таймаутом
+30 секунд. Повторяется только ответ `SERVICE_UNAVAILABLE`, мутации не повторяются.
+
+Каждая учетка должна получить `TopicAuthorizationException` при записи в чужой
+топик. В этой CLI-пробе отключена идемпотентность producer, чтобы проверка `Write`
+не требовала кластерных прав `InitProducerId` у read-only клиента Feed. Настройки
+самих сервисов не меняются. Listener 9092 и ACL `ANONYMOUS` должны отсутствовать.
+
+Успешный запуск сохраняет `kafka-services.json` с позициями групп, счетчиками
+и ID сценариев. Квитанции и Allure проходят проверку секретов; сырые Kafka-сообщения
+в отчет не входят. Содержимое временного каталога целиком публиковать нельзя:
+там остаются локальные ключи и пароли стенда. В конце контейнеры останавливаются,
+данные и сети не удаляются.
+
+Этот прогон не подтверждает переключение рабочего брокера. Для него отдельно
+выбираются окружение и окно перезапуска с сохранением данных и offsets.
