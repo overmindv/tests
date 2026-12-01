@@ -16,7 +16,7 @@ from typing import Any
 import yaml
 
 if __package__:
-    from . import graded_kafka
+    from . import graded_kafka, graded_suites
     from .capacity_resources import sample_resources
     from .check_evidence import verify_evidence
     from .checked_output import run_checked_output
@@ -31,6 +31,7 @@ if __package__:
     from .restart_recovery import BACKLOG_BURST, DISK_MIB, DISK_MOUNT, restart_recovery
 else:
     import graded_kafka
+    import graded_suites
     from capacity_resources import sample_resources
     from check_evidence import verify_evidence
     from checked_output import run_checked_output
@@ -142,7 +143,10 @@ def sqlite_manifest(path: Path) -> str:
     return yaml.safe_dump(manifest, sort_keys=False)
 
 
-def validate_stack(model: dict[str, Any], evidence: Path, *, kafka_files: dict[str, str] | None = None) -> None:
+def validate_stack(
+    model: dict[str, Any], evidence: Path, *, kafka_files: dict[str, str] | None = None,
+    suite_files: dict[str, str] | None = None,
+) -> None:
     networks = model["networks"]
     if set(networks) != {"default", "judge"} or any(
         network.get("internal") is not True or network.get("external") for network in networks.values()
@@ -151,15 +155,19 @@ def validate_stack(model: dict[str, Any], evidence: Path, *, kafka_files: dict[s
     if model.get("volumes"):
         raise RuntimeError("Graded E2E cannot use persistent volumes")
     config_targets = {name: mounts.copy() for name, mounts in _INLINE_CONFIGS.items()}
+    if suite_files:
+        config_targets.update(graded_suites.CONFIGS)
     if kafka_files:
         for name, mounts in graded_kafka.CONFIGS.items():
             config_targets.setdefault(name, {}).update(mounts)
     allowed_configs = {source for mounts in config_targets.values() for source in mounts}
+    files = {**(kafka_files or {}), **(suite_files or {})}
     for name, source in model.get("configs", {}).items():
-        if kafka_files and name in kafka_files:
+        if name in files:
             if (set(source) - {"name", "file"} or "file" not in source
-                    or Path(source["file"]).resolve() != Path(kafka_files[name]).resolve()):
-                raise RuntimeError("Unexpected Kafka fixture config file")
+                    or Path(source["file"]).resolve() != Path(files[name]).resolve()):
+                kind = "Kafka" if name in (kafka_files or {}) else "MinIO"
+                raise RuntimeError(f"Unexpected {kind} fixture config file")
         elif name not in allowed_configs or not source.get("content") or set(source) - {"name", "content"}:
             raise RuntimeError("Graded E2E config must be inline")
     for name, service in model["services"].items():
@@ -204,6 +212,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run graded submissions on an isolated local stack")
     parser.add_argument("--workspace", type=Path, default=ROOT.parent, help="Directory with Overmindv Git clones")
     parser.add_argument("--release-manifest", type=Path, help="Use published candidate images instead of building services")
+    parser.add_argument(
+        "--production-suites", action="store_true", help="Use the pinned Infra MinIO bootstrap and suite policies",
+    )
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument("--kafka-tls", action="store_true", help="Run Python/Go with named clients and no plaintext listener")
     workload.add_argument("--capacity", action="store_true", help="Run the bounded workload instead of the default scenarios")
@@ -216,6 +227,8 @@ def main() -> int:
         help="Set private IPv4 subnets if Docker's default address pools are exhausted",
     )
     args = parser.parse_args()
+    if args.production_suites and not args.release_manifest:
+        parser.error("--production-suites requires --release-manifest")
     if args.release_manifest and args.kafka_tls:
         parser.error("--kafka-tls requires the source-built fixture")
     if args.release_manifest and (args.broker_recovery or args.db_recovery or args.backlog or args.disk_recovery):
@@ -277,6 +290,10 @@ def main() -> int:
         )
     }
     credentials["GRADED_ADMIN_PASSWORD"] = "Aa9!" + secrets.token_urlsafe(24)
+    if args.production_suites:
+        archive_source(workspace, run_dir, "infra", refs["infra"], *graded_suites.SOURCE_PATHS)
+        for key in ("S3_ROOT", "S3_READER", "S3_WRITER", "S3_ARTIFACTS", "MEDIA_S3_SECRET"):
+            credentials[f"GRADED_{key}"] = secrets.token_hex(20)
     scanner_fixtures = run_dir / "media/internal/worker/testdata"
     env = {
         **os.environ,
@@ -308,13 +325,20 @@ def main() -> int:
     overrides = {"services": {name: spec.copy() for name, spec in release_services.items()}} if release else {}
     if args.kafka_tls:
         overrides.update(kafka_overrides)
+    if args.production_suites:
+        suite_overrides = graded_suites.prepare(run_dir / "infra", credentials)
+        overrides["configs"] = suite_overrides["configs"]
+        for name, spec in suite_overrides["services"].items():
+            overrides["services"].setdefault(name, {}).update(spec)
     if args.subnets is not None:
         overrides["networks"] = {
             name: {"ipam": {"config": [{"subnet": str(subnet)}]}}
             for name, subnet in zip(("default", "judge"), args.subnets, strict=True)
         }
     if args.capacity or args.backlog:
-        overrides.setdefault("services", {}).setdefault("sandbox", {})["environment"] = {"SANDBOX_MAX_IN_FLIGHT": "2"}
+        overrides.setdefault("services", {}).setdefault("sandbox", {}).setdefault("environment", {}).update(
+            {"SANDBOX_MAX_IN_FLIGHT": "2"},
+        )
     if args.db_recovery:
         # Keep data across restarts of this test container instead of using its default tmpfs.
         overrides["services"] = {"tasks-db": {"environment": {"PGDATA": "/var/lib/postgresql/graded-recovery"}}}
@@ -326,7 +350,12 @@ def main() -> int:
         override.write_text(json.dumps(overrides), encoding="utf-8")
         compose.extend(("-f", str(override)))
     model = json.loads(subprocess.check_output([*compose, "--profile", "test", "config", "--format", "json"], env=env))
-    validate_stack(model, evidence, kafka_files=graded_kafka.config_files(kafka_values) if args.kafka_tls else None)
+    validate_stack(
+        model, evidence, kafka_files=graded_kafka.config_files(kafka_values) if args.kafka_tls else None,
+        suite_files=graded_suites.config_files(run_dir / "infra") if args.production_suites else None,
+    )
+    if args.production_suites:
+        graded_suites.validate(model, run_dir / "infra", credentials)
     if args.kafka_tls:
         graded_kafka.validate(model, kafka_values)
     if release:
@@ -409,6 +438,8 @@ def main() -> int:
                 "scenarios": release_cases,
                 "containers": observed,
             }
+            if args.production_suites:
+                receipt["suite_storage"] = {"profile": "production", "infra_revision": refs["infra"]}
             (evidence / "observed-release.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
         return result
     finally:
