@@ -205,7 +205,7 @@ def main() -> int:
     parser.add_argument("--workspace", type=Path, default=ROOT.parent, help="Directory with Overmindv Git clones")
     parser.add_argument("--release-manifest", type=Path, help="Use published candidate images instead of building services")
     workload = parser.add_mutually_exclusive_group()
-    workload.add_argument("--kafka-tls", action="store_true", help="Run Python/Go with named Tasks and Recommendations clients")
+    workload.add_argument("--kafka-tls", action="store_true", help="Run Python/Go with named clients and no plaintext listener")
     workload.add_argument("--capacity", action="store_true", help="Run the bounded workload instead of the default scenarios")
     workload.add_argument("--broker-recovery", action="store_true", help="Restart Kafka in the isolated graded stack")
     workload.add_argument("--db-recovery", action="store_true", help="Restart the Tasks DB in the isolated graded stack")

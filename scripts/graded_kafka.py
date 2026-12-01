@@ -11,21 +11,30 @@ from uuid import UUID
 import yaml
 
 INFRA_REVISION = "e76f7bad3a1eee818fc7b51d792dca8750743854"
-OVERLAYS = ("catalog", "tasks", "recommendations")
+OVERLAYS = ("catalog", "tasks", "recommendations", "sandbox")
+FILES = ("ca", "broker", "start", "topics", "worker-user", "worker-password")
 SOURCE_PATHS = (
     "scripts/kafka/catalog-tls.sh",
     "scripts/kafka/topics.sh",
     *(f"deploy/compose.{name}-kafka-tls.yml" for name in OVERLAYS),
+    "deploy/compose.kafka-final.yml",
 )
 CONFIGS = {
     "kafka": {
         "graded-kafka-start": "/opt/overmind/kafka/catalog-tls.sh",
         "graded-kafka-broker": "/run/kafka/broker.pem",
+        "graded-kafka-ca": "/run/kafka/ca.pem",
     },
     "kafka-topics": {
         "graded-kafka-start": "/opt/overmind/kafka/catalog-tls.sh",
         "graded-kafka-topics": "/opt/overmind/kafka/topics.sh",
         "graded-kafka-ca": "/run/kafka/ca.pem",
+        "graded-kafka-worker-password": "/run/kafka/worker/password",
+    },
+    "sandbox": {
+        "graded-kafka-ca": "/run/kafka/ca.pem",
+        "graded-kafka-worker-user": "/run/kafka/worker/username",
+        "graded-kafka-worker-password": "/run/kafka/worker/password",
     },
     **{name: {"graded-kafka-ca": "/run/kafka/ca.pem"} for name in ("entities", "tasks", "recommendations")},
 }
@@ -37,6 +46,16 @@ _CREDENTIALS = {
     "RECOMMENDATIONS": (("recommendations", "KAFKA_SASL_PASSWORD"),),
 }
 _PRIVATE_KEY_MARKERS = ("-----BEGIN PRIVATE KEY-----", "-----BEGIN EC PRIVATE KEY-----")
+FINAL_LISTENER_PROBE = """import socket
+with socket.create_connection(('kafka', 9094), timeout=3):
+    pass
+try:
+    socket.create_connection(('kafka', 9092), timeout=3).close()
+except ConnectionRefusedError:
+    pass
+else:
+    raise SystemExit('Plaintext Kafka listener remains open')
+"""
 
 
 def credential_key(role: str) -> str:
@@ -44,9 +63,7 @@ def credential_key(role: str) -> str:
 
 
 def config_files(values: dict) -> dict[str, str]:
-    return {
-        f"graded-kafka-{name}": values[f"GRADED_KAFKA_{name.upper()}"] for name in ("ca", "broker", "start", "topics")
-    }
+    return {f"graded-kafka-{name}": values[f"GRADED_KAFKA_{name.upper().replace('-', '_')}"] for name in FILES}
 
 
 def prepare(infra: Path, directory: Path) -> tuple[dict, dict, list[str]]:
@@ -115,6 +132,9 @@ def prepare(infra: Path, directory: Path) -> tuple[dict, dict, list[str]]:
     private = [(directory / name).read_text(encoding="ascii") for name in ("ca.key", "broker.key")]
     bundle = directory / "broker-bundle.pem"
     bundle.write_text(private[1] + (directory / "broker.pem").read_text(encoding="ascii"), encoding="ascii")
+    password = secrets.token_hex(32)
+    (directory / "worker-username").write_text("sandbox", encoding="ascii")
+    (directory / "worker-password").write_text(password, encoding="ascii")
     values = {credential_key(role): secrets.token_hex(32) for role in _CREDENTIALS}
     values.update(
         {
@@ -122,11 +142,13 @@ def prepare(infra: Path, directory: Path) -> tuple[dict, dict, list[str]]:
             "GRADED_KAFKA_BROKER": str(bundle.resolve()),
             "GRADED_KAFKA_START": str((infra / SOURCE_PATHS[0]).resolve()),
             "GRADED_KAFKA_TOPICS": str((infra / SOURCE_PATHS[1]).resolve()),
+            "GRADED_KAFKA_WORKER_USER": str((directory / "worker-username").resolve()),
+            "GRADED_KAFKA_WORKER_PASSWORD": str((directory / "worker-password").resolve()),
         }
     )
     services = {}
-    for name in OVERLAYS:
-        data = yaml.safe_load((infra / f"deploy/compose.{name}-kafka-tls.yml").read_text(encoding="utf-8"))
+    for path in SOURCE_PATHS[2:]:
+        data = yaml.safe_load((infra / path).read_text(encoding="utf-8"))
         for service, spec in data["services"].items():
             spec = {key: value for key, value in spec.items() if key != "volumes"}
             current = services.setdefault(service, {})
@@ -137,7 +159,13 @@ def prepare(infra: Path, directory: Path) -> tuple[dict, dict, list[str]]:
                     current[key] = value
     for name, targets in CONFIGS.items():
         services[name]["configs"] = [{"source": source, "target": target} for source, target in targets.items()]
-    services["kafka-topics"]["environment"].update({"KAFKA_TOPIC_PARTITIONS": "1"})
+    services["kafka-topics"]["environment"].update(
+        {
+            "KAFKA_TOPIC_PARTITIONS": "1",
+            "OVM_KAFKA_FEED_TLS": "true",
+            "OVM_KAFKA_CONTENT_TLS": "true",
+        }
+    )
     services["tasks"]["environment"]["TASKS_LEARNING_OUTCOMES_ENABLED"] = "true"
     services["recommendations"]["environment"]["RECOMMENDATIONS_LEARNING_EVIDENCE_ENABLED"] = "true"
     for name in ("tasks", "recommendations"):
@@ -146,7 +174,7 @@ def prepare(infra: Path, directory: Path) -> tuple[dict, dict, list[str]]:
     return (
         {"services": services, "configs": configs},
         values,
-        [values[credential_key(role)] for role in _CREDENTIALS] + private + list(_PRIVATE_KEY_MARKERS),
+        [values[credential_key(role)] for role in _CREDENTIALS] + [password] + private + list(_PRIVATE_KEY_MARKERS),
     )
 
 
@@ -154,9 +182,20 @@ def validate(model: dict, values: dict) -> None:
     services = model["services"]
     provisioning = services["kafka-topics"]
     if provisioning.get("read_only") is not True or any(
-        provisioning["environment"].get(f"OVM_KAFKA_{role}_TLS") != "true" for role in ("TASKS", "RECOMMENDATIONS")
+        provisioning["environment"].get(f"OVM_KAFKA_{role}_TLS") != "true"
+        for role in ("FEED", "CONTENT", "SANDBOX", "TASKS", "RECOMMENDATIONS")
     ):
         raise RuntimeError("Kafka fixture provisioning must stay read-only and use named client ACLs")
+    broker = services["kafka"]["environment"]
+    if provisioning["environment"].get("OVM_KAFKA_FINALIZED") != "true" or (
+        broker.get("KAFKA_LISTENERS") != "CONTROLLER://127.0.0.1:9093,REPLICA://127.0.0.1:9095,SECURE://:9094"
+        or broker.get("KAFKA_ADVERTISED_LISTENERS") != "REPLICA://127.0.0.1:9095,SECURE://kafka:9094"
+        or broker.get("KAFKA_LISTENER_SECURITY_PROTOCOL_MAP")
+        != "CONTROLLER:SASL_PLAINTEXT,REPLICA:SASL_PLAINTEXT,SECURE:SASL_SSL"
+    ):
+        raise RuntimeError("Kafka fixture requires the final TLS-only listener profile")
+    if "feed" in services or services["content"]["environment"].get("KAFKA_ENABLED") != "false":
+        raise RuntimeError("Feed and Content Kafka are outside the programming fixture")
     if services["tasks"]["environment"].get("TASKS_LEARNING_OUTCOMES_ENABLED") != "true" or (
         services["recommendations"]["environment"].get("RECOMMENDATIONS_LEARNING_EVIDENCE_ENABLED") != "true"
     ):
@@ -187,13 +226,47 @@ def validate(model: dict, values: dict) -> None:
             expected["ENV"] = "production"
         if any(services[name]["environment"].get(key) != value for key, value in expected.items()):
             raise RuntimeError("Fixture Kafka client does not use verified TLS")
+    worker = services["sandbox"]["environment"]
+    expected = {
+        "SANDBOX_KAFKA_BROKERS": "kafka:9094",
+        "SANDBOX_KAFKA_SECURITY_PROTOCOL": "SASL_SSL",
+        "SANDBOX_KAFKA_TLS_CA_FILE": "/run/kafka/ca.pem",
+        "SANDBOX_KAFKA_SASL_MECHANISM": "SCRAM-SHA-256",
+        "SANDBOX_KAFKA_SASL_USERNAME_FILE": "/run/kafka/worker/username",
+        "SANDBOX_KAFKA_SASL_PASSWORD_FILE": "/run/kafka/worker/password",
+    }
+    if any(worker.get(key) != value for key, value in expected.items()):
+        raise RuntimeError("Sandbox Kafka client does not use verified SCRAM TLS")
+    if Path(values["GRADED_KAFKA_WORKER_USER"]).read_text(encoding="ascii") != "sandbox":
+        raise RuntimeError("Unexpected Sandbox Kafka identity")
+    password = Path(values["GRADED_KAFKA_WORKER_PASSWORD"]).read_text(encoding="ascii")
+    if not re.fullmatch(r"[a-f0-9]{64}", password) or any(
+        password in str(value) for spec in services.values() for value in spec.get("environment", {}).values()
+    ):
+        raise RuntimeError("Sandbox Kafka password must only be supplied as a file")
     for name, targets in CONFIGS.items():
-        actual = {item["source"]: item["target"] for item in services[name].get("configs", [])}
+        actual = {
+            item["source"]: item["target"]
+            for item in services[name].get("configs", [])
+            if item["source"].startswith("graded-kafka-")
+        }
         if actual != targets:
             raise RuntimeError("Fixture Kafka config targets changed")
     for name, path in config_files(values).items():
         if Path(model["configs"][name]["file"]).resolve() != Path(path).resolve():
             raise RuntimeError("Fixture Kafka config file changed")
+
+
+def verify_listener(compose: list[str], env: dict) -> None:
+    result = subprocess.run(
+        [*compose, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "test", "-c", FINAL_LISTENER_PROBE],
+        env=env,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("Kafka final listener network probe failed")
 
 
 def verify_outcomes(compose: list[str], env: dict, evidence: Path) -> dict:
@@ -245,12 +318,15 @@ def verify_outcomes(compose: list[str], env: dict, evidence: Path) -> dict:
         )
         observed = json.loads(result.stdout)
         if observed == expected:
+            verify_listener(compose, env)
             return {
                 "infra_revision": INFRA_REVISION,
                 "transport": "SASL_SSL",
                 "languages": ["python", "go"],
                 "graded_outcomes": len(expected),
                 "recommendations_outcomes": len(observed),
+                "legacy_listener": "closed",
+                "clients": ["entities", "tasks", "recommendations", "sandbox"],
             }
         if time.monotonic() >= deadline:
             raise RuntimeError("Recommendations did not persist the expected Kafka outcomes")
