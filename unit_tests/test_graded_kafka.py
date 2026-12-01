@@ -49,7 +49,8 @@ def fixture(tmp_path):
             "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP": "CONTROLLER:SASL_PLAINTEXT,REPLICA:SASL_PLAINTEXT,SECURE:SASL_SSL",
         }
     )
-    services["content"] = {"environment": {"KAFKA_ENABLED": "false"}}
+    services["content"]["environment"].update({"KAFKA_ENABLED": "true", "CONTENT_ACTIVITY_ENABLED": "true"})
+    services["feed"]["environment"]["KAFKA_CONTENT_MATERIAL_TOPIC"] = "content.material.v1"
     services["sandbox"]["environment"].update(
         {
             "SANDBOX_KAFKA_BROKERS": "kafka:9094",
@@ -62,9 +63,9 @@ def fixture(tmp_path):
     )
     services["tasks"]["environment"]["TASKS_LEARNING_OUTCOMES_ENABLED"] = "true"
     services["recommendations"]["environment"]["RECOMMENDATIONS_LEARNING_EVIDENCE_ENABLED"] = "true"
-    for name in ("tasks", "recommendations"):
+    for name in ("tasks", "recommendations", "content", "feed"):
         services[name]["environment"]["ENV"] = "production"
-    for name in ("entities", "tasks", "recommendations"):
+    for name in ("entities", "tasks", "recommendations", "content", "feed"):
         services[name]["environment"].update(
             {
                 "KAFKA_BOOTSTRAP_SERVERS": "kafka:9094",
@@ -91,7 +92,7 @@ def test_kafka_configs_are_only_available_in_the_tls_fixture(fixture, tmp_path):
         validate_stack(model, tmp_path)
 
 
-@pytest.mark.parametrize("name", ["tasks", "recommendations", "entities"])
+@pytest.mark.parametrize("name", ["tasks", "recommendations", "entities", "content", "feed"])
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -219,11 +220,11 @@ def test_worker_password_cannot_enter_any_service_environment(fixture):
         kafka.validate(model, values)
 
 
-@pytest.mark.parametrize("service", ["content", "feed"])
-def test_final_receipt_cannot_include_unverified_activity_clients(fixture, service):
+@pytest.mark.parametrize("service,field", [("content", "KAFKA_ENABLED"), ("feed", "KAFKA_CONTENT_MATERIAL_TOPIC")])
+def test_final_receipt_requires_both_activity_clients(fixture, service, field):
     model, values = fixture
-    model["services"][service] = {"environment": {"KAFKA_ENABLED": "true"}}
-    with pytest.raises(RuntimeError, match="outside the programming fixture"):
+    model["services"][service]["environment"][field] = "false"
+    with pytest.raises(RuntimeError, match="All six"):
         kafka.validate(model, values)
 
 
