@@ -130,6 +130,48 @@ def test_built_postgres_is_pinned_and_smoked_only_in_a_private_candidate(monkeyp
         stack.validate_manifest(manifest, REGISTRY)
 
 
+def test_built_clamav_uses_the_published_digest_and_preserves_legacy(monkeypatch):
+    registry = stack.CANDIDATE_REGISTRY
+    manifest = candidate(registry)
+    plan = manifest["plan"]
+    original = plan["upstream"]["clamav"]
+    command = Mock(return_value="ClamAV fixture passed\n")
+    monkeypatch.setattr(stack, "command", command)
+    stack.verify_clamav(stack.validate_manifest(manifest, registry), INFRA)
+    command.assert_not_called()
+    ref = f"{registry}/clamav@{DIGEST}"
+    plan["images"]["clamav"] = {"source": "infra"}
+    manifest["images"]["clamav"] = ref
+    with pytest.raises(ValueError, match="unexpected upstream image set"):
+        stack.validate_manifest(manifest, registry)
+    plan["upstream"].pop("clamav")
+    release = stack.validate_manifest(manifest, registry)
+    assert release.reference("clamav") == ref
+    assert release.labels("clamav")["io.overmindv.release.source"].endswith("/infra")
+    actual = services(release)
+    with pytest.raises(ValueError, match="missing a service"):
+        stack.verify_config(actual, release, INFRA)
+    actual["clamav"] = {"image": ref, "platform": "linux/amd64"}
+    stack.verify_config(actual, release, INFRA)
+    assert f"  clamav:\n    image: {json.dumps(ref)}\n" in stack.render_overlay(actual, release)
+    actual["clamav"]["image"] = original
+    with pytest.raises(ValueError, match="image drift"):
+        stack.verify_config(actual, release, INFRA)
+    stack.verify_clamav(release, INFRA)
+    command.assert_called_once_with(
+        [sys.executable, "tests/clamav_runtime_smoke.py", "--image", ref],
+        cwd=INFRA,
+        timeout=150,
+    )
+    plan["images"]["clamav"]["source"] = "sandbox"
+    with pytest.raises(ValueError, match="unexpected source repository"):
+        stack.validate_manifest(manifest, registry)
+    plan["images"]["clamav"]["source"] = "infra"
+    plan["registry"] = REGISTRY
+    with pytest.raises(ValueError, match="only allowed in private candidates"):
+        stack.validate_manifest(manifest, REGISTRY)
+
+
 def test_built_kafka_and_topics_use_the_same_candidate_digest(monkeypatch):
     registry = stack.CANDIDATE_REGISTRY
     manifest = candidate(registry)
