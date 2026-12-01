@@ -17,7 +17,13 @@ SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 NAME = re.compile(r"[a-z][a-z0-9-]*")
 CANDIDATE_REGISTRY = "ghcr.io/overmindv/rc"
-IMAGE_SOURCE_ALIASES = {"gojudge": "sandbox", "media-renderer": "media", "postgres": "infra", "kafka": "infra"}
+IMAGE_SOURCE_ALIASES = {
+    "gojudge": "sandbox",
+    "media-renderer": "media",
+    "postgres": "infra",
+    "kafka": "infra",
+    "clamav": "infra",
+}
 UPSTREAM = {
     "kafka": "apache/kafka",
     "postgres": "postgres",
@@ -104,7 +110,7 @@ def validate_manifest(manifest, registry):
         raise ValueError("unexpected release registry")
     if images.keys() != plan["images"].keys() or not REQUIRED <= images.keys():
         raise ValueError("manifest is missing published service images")
-    built_runtime = images.keys() & {"postgres", "kafka"}
+    built_runtime = images.keys() & {"postgres", "kafka", "clamav"}
     if built_runtime and registry != CANDIDATE_REGISTRY:
         raise ValueError("built runtime images are only allowed in private candidates")
     sources, upstream = plan["sources"], plan["upstream"]
@@ -360,6 +366,16 @@ def verify_running(containers, expected, project):
     return observed
 
 
+def verify_clamav(release, infra):
+    if ref := release.images.get("clamav"):
+        print("Check the published ClamAV image", flush=True)
+        print(
+            command([sys.executable, "tests/clamav_runtime_smoke.py", "--image", ref], cwd=infra, timeout=150),
+            end="",
+            flush=True,
+        )
+
+
 def verify_postgres(release, infra):
     if ref := release.images.get("postgres"):
         print("Check the published Postgres image", flush=True)
@@ -429,6 +445,7 @@ def main():
         command([*locked, "pull"], timeout=900)
         expected = inspect_images(services, release)
         verify_postgres(release, infra)
+        verify_clamav(release, infra)
         verify_kafka(release, infra, expected)
         print("Start release stack without builds", flush=True)
         (run_dir / "start.requested").touch()
