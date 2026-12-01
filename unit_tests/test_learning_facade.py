@@ -117,6 +117,20 @@ def test_practice_stays_compatible_while_schedule_includes_budget_and_prerequisi
     assert attachments == []
 
 
+def test_schedule_metadata_is_opt_in_for_older_gateway(gateway_stub):
+    api, reply, received, _ = gateway_stub
+    reply({"data": {"practicePlan": SCHEDULE}})
+    api.learning.practice_schedule(OWNER, ["topic"])
+    assert "learningMetadata" not in received[-1][0]["query"]
+    metadata = {"estimatedMinutes": 90, "outcomes": ["Explain complexity"]}
+    reply({"data": {"practicePlan": {
+        **SCHEDULE, "topicInsights": [{**SCHEDULE["topicInsights"][0], "learningMetadata": metadata}],
+    }}})
+    plan = api.learning.practice_schedule(OWNER, ["topic"], with_metadata=True)
+    assert "learningMetadata" in received[-1][0]["query"]
+    assert plan.topicInsights[0].learningMetadata.model_dump() == metadata
+
+
 def test_learning_preview_supports_no_practice(gateway_stub):
     api, reply, received, _ = gateway_stub
     reply(
