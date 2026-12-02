@@ -39,6 +39,27 @@ def load_release(path: Path) -> Release:
         return validate_manifest(json.load(manifest, object_pairs_hook=unique), CANDIDATE_REGISTRY)
 
 
+def release_scenarios() -> dict[str, str]:
+    programming = (
+        "test_samples_and_graded_on_the_real_judge[python]",
+        "test_samples_and_graded_on_the_real_judge[go]",
+        "test_python_dynamic_programming_upload",
+    )
+    security = (
+        "test_logout_revokes_only_current_session",
+        "test_cookie_session_refresh_and_logout",
+        "test_submission_access_is_scoped_to_student",
+        "test_saved_plans_keep_owner_progress_private",
+        "test_private_attachments_are_listed_and_downloaded_by_owner",
+        "test_first_review_keeps_drafts_in_owner_catalog",
+        "test_unpublished_draft_is_visible_only_to_author",
+    )
+    return {
+        **{name: f"tests/test_programming_flow.py::{name}" for name in programming},
+        **{name: f"tests/test_security_boundaries.py::{name}" for name in security},
+    }
+
+
 def service_overrides(release: Release) -> dict:
     return {
         name: {"image": release.reference(role), "platform": "linux/amd64", "pull_policy": "never"}

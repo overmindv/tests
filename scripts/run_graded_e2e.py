@@ -24,6 +24,7 @@ if __package__:
         load_release,
         observe_images,
         prepare_images,
+        release_scenarios,
         service_overrides,
         validate_release_stack,
         verify_scenarios,
@@ -40,6 +41,7 @@ else:
         load_release,
         observe_images,
         prepare_images,
+        release_scenarios,
         service_overrides,
         validate_release_stack,
         verify_scenarios,
@@ -419,20 +421,22 @@ def main() -> int:
                 f"tests/test_programming_flow.py::{test}",
             ))
             print(f"Running graded {target} recovery", flush=True)
-        elif release or args.kafka_tls:
-            release_cases = tuple(f"test_samples_and_graded_on_the_real_judge[{lang}]" for lang in ("python", "go"))
-            if not args.kafka_tls:
-                release_cases += ("test_python_dynamic_programming_upload",)
-            if args.kafka_tls:
-                command.extend(("-e", "GRADED_KAFKA_TLS=1"))
+        elif release:
+            scenarios = release_scenarios()
+            release_cases = tuple(scenarios)
             command.extend((
-                "test", "python", "-m", "pytest", "--tb=short", *junit_args,
-                *(f"tests/test_programming_flow.py::{case}" for case in release_cases),
+                "-e", "OVM_E2E_ISOLATED_STACK=1", "test", "python", "-m", "pytest", "--tb=short",
+                *junit_args, *scenarios.values(),
             ))
-            if args.kafka_tls:
-                command.append("tests/test_kafka_activity.py::test_feed_and_content_delivery")
-            print("Checking named Kafka clients" if args.kafka_tls else
-                  "Running Python and Go on published release images", flush=True)
+            print("Running programming and access checks on published release images", flush=True)
+        elif args.kafka_tls:
+            release_cases = tuple(f"test_samples_and_graded_on_the_real_judge[{lang}]" for lang in ("python", "go"))
+            command.extend((
+                "-e", "GRADED_KAFKA_TLS=1", "test", "python", "-m", "pytest", "--tb=short",
+                *(f"tests/test_programming_flow.py::{case}" for case in release_cases),
+                "tests/test_kafka_activity.py::test_feed_and_content_delivery",
+            ))
+            print("Checking named Kafka clients", flush=True)
         else:
             command.append("test")
             print("Running graded scenarios", flush=True)
