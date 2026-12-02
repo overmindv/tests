@@ -1,10 +1,9 @@
 # Независимый browser smoke: frontend и tests располагаются рядом, как в e2e.yml.
 # Для отдельного clone tests локально: клонировать overmindv/frontend в ../frontend,
 # выполнить там npm ci, затем в tests — make simulation-setup simulation-local.
-# Публичный frontend доступен с GITHUB_TOKEN. Для приватного нужен существующий
-# ORGANIZATION_READ_TOKEN с contents:read только на overmindv/frontend.
-# На fork PR секрет не выдаётся: приватный frontend checkout завершится ошибкой;
-# повторять такой прогон следует в доверенной ветке, без pull_request_target.
+# Публичный frontend скачивается без токена по полному SHA.
+# Приватный репозиторий не поддерживается этим smoke и должен проверяться
+# в закрытом release workflow, без передачи PAT в публичные PR.
 name: User simulation smoke
 
 on:
@@ -55,13 +54,17 @@ jobs:
           PYREF
 
       - name: Checkout frontend
-        uses: actions/checkout@v4
-        with:
-          repository: overmindv/frontend
-          ref: ${{ steps.refs.outputs.frontend }}
-          path: workspace/frontend
-          token: ${{ secrets.ORGANIZATION_READ_TOKEN || github.token }}
-          persist-credentials: false
+        env:
+          FRONTEND_REF: ${{ steps.refs.outputs.frontend }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          [[ "$FRONTEND_REF" =~ ^[0-9a-f]{40}$ ]]
+          git init workspace/frontend
+          git -C workspace/frontend -c credential.helper= -c http.extraheader= \
+            -c http.https://github.com/.extraheader= fetch --no-tags --depth=1 \
+            https://github.com/overmindv/frontend.git "$FRONTEND_REF"
+          git -C workspace/frontend switch --detach FETCH_HEAD
+          [[ "$(git -C workspace/frontend rev-parse HEAD)" == "$FRONTEND_REF" ]]
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

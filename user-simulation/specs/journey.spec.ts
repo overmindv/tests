@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { test, expect, capture, expectNoHorizontalOverflow, signIn } from '../support/ui';
 import type { Page } from '@playwright/test';
 
-const required = ['SIM_ADMIN_EMAIL', 'SIM_ADMIN_PASSWORD', 'SIM_STUDENT_EMAIL', 'SIM_STUDENT_PASSWORD'];
+const required = ['SIM_ADMIN_EMAIL', 'SIM_ADMIN_PASSWORD', 'SIM_STUDENT_EMAIL', 'SIM_STUDENT_PASSWORD', 'SIM_TOPIC_ID'];
 
 async function signOut(page: Page) {
   await page.getByRole('button', { name: 'Меню профиля' }).click();
@@ -26,6 +26,7 @@ test('@live автор публикует тест; студент исправ�
       await expect(page.getByRole('heading', { name: 'Создание задачи' })).toBeVisible();
       await page.getByLabel('Название', { exact: true }).fill(title);
       await page.getByLabel('Условие', { exact: true }).fill('Сколько будет 2 + 2? Выберите один ответ.');
+      await page.getByLabel('Тема', { exact: true }).selectOption(process.env.SIM_TOPIC_ID!);
       await page.getByRole('textbox', { name: 'Вариант 1', exact: true }).fill('4');
       await page.getByRole('textbox', { name: 'Вариант 2', exact: true }).fill('4');
       await page.getByRole('button', { name: 'Создать черновик' }).click();
