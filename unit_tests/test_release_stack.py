@@ -149,16 +149,22 @@ def test_built_clamav_uses_the_published_digest_and_preserves_legacy(monkeypatch
     assert release.reference("clamav") == ref
     assert release.labels("clamav")["io.overmindv.release.source"].endswith("/infra")
     actual = services(release)
+    stack.verify_config(actual, release, INFRA)
+    assert "  clamav:" not in stack.render_overlay(actual, release)
     with pytest.raises(ValueError, match="missing a service"):
-        stack.verify_config(actual, release, INFRA)
+        stack.verify_config({name: service for name, service in actual.items() if name != "frontend"}, release, INFRA)
     actual["clamav"] = {"image": ref, "platform": "linux/amd64"}
     stack.verify_config(actual, release, INFRA)
     assert f"  clamav:\n    image: {json.dumps(ref)}\n" in stack.render_overlay(actual, release)
     actual["clamav"]["image"] = original
     with pytest.raises(ValueError, match="image drift"):
         stack.verify_config(actual, release, INFRA)
-    stack.verify_clamav(release, INFRA)
-    command.assert_called_once_with(
+    image = {"Config": {"Labels": release.labels("clamav")}, "Os": "linux", "Architecture": "amd64", "Id": DIGEST}
+    command.side_effect = ["", json.dumps([image]), "ClamAV fixture passed\n"]
+    assert stack.verify_clamav(release, INFRA) == {"image": ref, "id": DIGEST, "status": "passed"}
+    assert command.call_args_list[0].args[0] == ["docker", "pull", "--quiet", "--platform", "linux/amd64", ref]
+    assert command.call_args_list[1].args[0] == ["docker", "image", "inspect", ref]
+    command.assert_called_with(
         [sys.executable, "tests/clamav_runtime_smoke.py", "--image", ref],
         cwd=INFRA,
         timeout=150,
@@ -170,6 +176,27 @@ def test_built_clamav_uses_the_published_digest_and_preserves_legacy(monkeypatch
     plan["registry"] = REGISTRY
     with pytest.raises(ValueError, match="only allowed in private candidates"):
         stack.validate_manifest(manifest, REGISTRY)
+
+
+@pytest.mark.parametrize("drift", ["source", "architecture"])
+def test_standalone_clamav_rejects_image_drift_before_smoke(monkeypatch, drift):
+    manifest = candidate(stack.CANDIDATE_REGISTRY)
+    manifest["plan"]["images"]["clamav"] = {"source": "infra"}
+    manifest["images"]["clamav"] = f"{stack.CANDIDATE_REGISTRY}/clamav@{DIGEST}"
+    manifest["plan"]["upstream"].pop("clamav")
+    release = stack.validate_manifest(manifest, stack.CANDIDATE_REGISTRY)
+    labels = release.labels("clamav")
+    architecture = "amd64"
+    if drift == "source":
+        labels["io.overmindv.release.source"] = "https://example.invalid/clamav"
+    else:
+        architecture = "arm64"
+    image = {"Config": {"Labels": labels}, "Os": "linux", "Architecture": architecture, "Id": DIGEST}
+    command = Mock(side_effect=["", json.dumps([image])])
+    monkeypatch.setattr(stack, "command", command)
+    with pytest.raises(ValueError, match="labels do not match|unexpected pulled image"):
+        stack.verify_clamav(release, INFRA)
+    assert command.call_count == 2
 
 
 def test_built_kafka_and_topics_use_the_same_candidate_digest(monkeypatch):
