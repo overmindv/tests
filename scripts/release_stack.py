@@ -222,7 +222,8 @@ def config(args):
 
 
 def require_release_services(services, release):
-    expected = release.images.keys() - {"postgres"}
+    # ClamAV has a separate smoke check when the antivirus profile is disabled.
+    expected = release.images.keys() - {"postgres", "clamav"}
     if "kafka" in expected:
         expected.add("kafka-topics")
     if not expected <= services.keys():
@@ -369,11 +370,14 @@ def verify_running(containers, expected, project):
 def verify_clamav(release, infra):
     if ref := release.images.get("clamav"):
         print("Check the published ClamAV image", flush=True)
+        command(["docker", "pull", "--quiet", "--platform", "linux/amd64", ref], timeout=180)
+        observed = inspect_images({"clamav": {"image": ref}}, release)["clamav"]
         print(
             command([sys.executable, "tests/clamav_runtime_smoke.py", "--image", ref], cwd=infra, timeout=150),
             end="",
             flush=True,
         )
+        return {**observed, "status": "passed"}
 
 
 def verify_postgres(release, infra):
@@ -445,7 +449,7 @@ def main():
         command([*locked, "pull"], timeout=900)
         expected = inspect_images(services, release)
         verify_postgres(release, infra)
-        verify_clamav(release, infra)
+        clamav = verify_clamav(release, infra)
         verify_kafka(release, infra, expected)
         print("Start release stack without builds", flush=True)
         (run_dir / "start.requested").touch()
@@ -460,6 +464,8 @@ def main():
             "tests_commit": tests,
             "containers": observed,
         }
+        if clamav is not None:
+            receipt["runtime_checks"] = {"clamav": clamav}
         (run_dir / "observed-release.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
         parser.exit(2, f"release e2e: {exc}\n")
