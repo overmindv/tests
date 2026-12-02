@@ -11,6 +11,8 @@ export default class LiveReporter implements Reporter {
     const title = test.titlePath().filter(Boolean).join(' › ');
     const errors = result.errors.map(error => redactSecrets(error.message ?? 'Ошибка без сообщения'));
     this.results.push({ title, status: result.status, durationMs: result.duration, errors,
+      skipReasons: test.annotations.filter(item => item.type === 'skip')
+        .map(item => redactSecrets(item.description ?? 'Причина не указана')),
       screenshots: result.attachments.filter(item => item.contentType === 'image/png').map(item => item.path) });
     console.log(`${result.status}: ${title}`);
     for (const error of errors) console.log(error);
@@ -21,6 +23,7 @@ export default class LiveReporter implements Reporter {
   onEnd(result: FullResult) {
     const outputFile = this.options.outputFile ?? 'artifacts/live-results.json';
     mkdirSync(dirname(outputFile), { recursive: true });
-    writeFileSync(outputFile, JSON.stringify({ status: result.status, tests: this.results }, null, 2));
+    writeFileSync(outputFile, JSON.stringify({ status: result.status,
+      profile: { aiPlanEnabled: process.env.SIM_AI_PLAN_ENABLED }, tests: this.results }, null, 2));
   }
 }
