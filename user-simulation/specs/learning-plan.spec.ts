@@ -9,6 +9,8 @@ test('@live студент сохраняет план, обновляет пр�
  test.setTimeout(180000);
  expect(process.env.SIM_LIVE, "Требуется безопасный live reporter").toBe("1");
  expect(process.env.SIM_DEDICATED_STACK).toBe('1');
+ expect(process.env.SIM_AI_PLAN_ENABLED, 'Профиль AI должен быть указан явно').toMatch(/^(true|false)$/);
+ test.skip(process.env.SIM_AI_PLAN_ENABLED === 'false', 'AI выключен в проверяемом профиле; сохранение AI-плана не проверяется');
  await signIn(page,process.env.SIM_STUDENT_EMAIL!,process.env.SIM_STUDENT_PASSWORD!);
  await page.goto('/practice');
  await page.getByRole('textbox',{name:'Что хотите освоить?',exact:true}).fill('Подготовь меня к собеседованию в Google на Junior AI-инженера');
@@ -61,4 +63,30 @@ test('@live студент сохраняет план, обновляет пр�
  await page.goto(source);await expect(page.getByRole('heading',{name:'План недоступен'})).toBeVisible();
  await page.goto(copy);await expect(page.getByLabel(material!,{exact:true})).toHaveValue('TODO');
  await page.reload();await expect(page.getByLabel(material!,{exact:true})).toHaveValue('TODO');
+});
+
+test('@live при выключенном AI студент получает отказ и подбирает практику вручную', async ({ page }, info) => {
+  expect(process.env.SIM_LIVE, 'Требуется безопасный live reporter').toBe('1');
+  expect(process.env.SIM_DEDICATED_STACK).toBe('1');
+  expect(process.env.SIM_AI_PLAN_ENABLED, 'Профиль AI должен быть указан явно').toMatch(/^(true|false)$/);
+  test.skip(process.env.SIM_AI_PLAN_ENABLED === 'true', 'Для AI-enabled профиля выполняется полный сценарий AI-плана');
+  for (const key of ['SIM_STUDENT_EMAIL', 'SIM_STUDENT_PASSWORD', 'SIM_TOPIC_TITLE', 'SIM_TASK_ID', 'SIM_TASK_TITLE']) {
+    expect(Boolean(process.env[key]), `Требуется ${key}`).toBe(true);
+  }
+  await signIn(page, process.env.SIM_STUDENT_EMAIL!, process.env.SIM_STUDENT_PASSWORD!);
+  await page.goto('/practice');
+  await page.getByRole('textbox', { name: 'Что хотите освоить?', exact: true }).fill('Изучить основы алгоритмов');
+  await page.getByRole('button', { name: 'Построить учебный план', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'AI сейчас недоступен' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Сохранить план', exact: true })).toHaveCount(0);
+  await page.getByRole('searchbox', { name: 'Поиск активных тем' }).fill(process.env.SIM_TOPIC_TITLE!);
+  await page.getByRole('button', { name: 'Найти темы', exact: true }).click();
+  await page.getByRole('checkbox', { name: process.env.SIM_TOPIC_TITLE!, exact: true }).check();
+  await page.getByRole('button', { name: 'Подобрать практику', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Ваш маршрут', exact: true })).toBeVisible();
+  const task = page.getByRole('link', { name: process.env.SIM_TASK_TITLE!, exact: true });
+  await expect(task).toBeVisible();
+  await expect(task).toHaveAttribute('href', `/tasks/${process.env.SIM_TASK_ID}`);
+  await expectNoHorizontalOverflow(page);
+  await capture(page, info, 'student-manual-practice-without-ai');
 });

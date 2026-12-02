@@ -49,7 +49,7 @@ CAPACITY_READERS = 10
 def publish_programming_task(api, admin, scenario_data, request):
     def publish(title, statement, language, cases, reference):
         topic_id = scenario_data.topic(admin, "Практика программирования")
-        task_id = create_programming_draft(admin, topic_id, title, statement, cases[0])
+        task_id = create_programming_draft(admin, topic_id, title, statement, cases)
         request.addfinalizer(lambda: asserts.equal(api.delete_task(admin, task_id), True, "Тестовая задача удалена"))
         draft = api.admin_it_task(admin, task_id)
         version_id = publish_suite(admin, draft, language, cases)
@@ -515,6 +515,74 @@ def test_samples_and_graded_on_the_real_judge(api, regular_user, publish_program
         (evidence / f"kafka-outcomes-{language}.json").write_text(json.dumps([
             {"submission_id": item.id, "verdict": item.verdict} for item in results
         ]), encoding="utf-8")
+
+
+def test_python_dynamic_programming_upload(api, regular_user, publish_programming_task):
+    solution = (
+        "n, m = map(int, input().split())\n"
+        "dp = [[0] * m for _ in range(n)]\n"
+        "dp[0][0] = 1\n"
+        "for i in range(n):\n"
+        "    for j in range(m):\n"
+        "        if i + 2 < n and j + 1 < m: dp[i + 2][j + 1] += dp[i][j]\n"
+        "        if i + 1 < n and j + 2 < m: dp[i + 1][j + 2] += dp[i][j]\n"
+        "print(dp[n - 1][m - 1])\n"
+    )
+    with report.step("Автор публикует набор с тремя открытыми и одним закрытым кейсом"):
+        task = publish_programming_task(
+            "Число путей коня",
+            "Посчитайте пути ходами (2, 1) и (1, 2).",
+            "python",
+            [
+                {"id": "dp-sample-a", "input": "3 2\n", "output": "1\n", "hidden": False},
+                {"id": "dp-sample-b", "input": "4 4\n", "output": "2\n", "hidden": False},
+                {"id": "dp-sample-c", "input": "1 1\n", "output": "1\n", "hidden": False},
+                {"id": "suite-private", "input": "5 6\n", "output": "3\n", "hidden": True},
+            ],
+            solution,
+        )
+    with report.step("Студент загружает Python-файл и проходит все открытые примеры"):
+        sample = _wait(
+            api,
+            regular_user,
+            api.submit_code(
+                regular_user,
+                task,
+                solution,
+                filename="solve.py",
+                run_mode="samples",
+            ),
+        )
+        asserts.equal(sample.verdict, "accepted", "Корректный DP проходит открытые примеры")
+        asserts.equal(len(sample.tests), 3, "Исполнены три публичных примера")
+    with report.step("Корректный файл проходит закрытую проверку"):
+        accepted = _wait(
+            api,
+            regular_user,
+            api.submit_code(
+                regular_user,
+                task,
+                solution,
+                filename="solve.py",
+                run_mode="graded",
+            ),
+        )
+        asserts.equal(accepted.verdict, "accepted", "Эталон и решение студента проходят один набор")
+        _check_private(accepted, "5 6")
+    with report.step("Неверный файл получает wrong_answer без закрытых данных"):
+        rejected = _wait(
+            api,
+            regular_user,
+            api.submit_code(
+                regular_user,
+                task,
+                "print(0)\n",
+                filename="wrong.py",
+                run_mode="graded",
+            ),
+        )
+        asserts.equal(rejected.verdict, "wrong_answer", "Неверный результат отклонен")
+        _check_private(rejected, "5 6")
 
 
 def test_sqlite_graded_join(api, regular_user, scenario_data, publish_programming_task):
