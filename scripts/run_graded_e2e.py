@@ -421,6 +421,8 @@ def main() -> int:
             print(f"Running graded {target} recovery", flush=True)
         elif release or args.kafka_tls:
             release_cases = tuple(f"test_samples_and_graded_on_the_real_judge[{lang}]" for lang in ("python", "go"))
+            if not args.kafka_tls:
+                release_cases += ("test_python_dynamic_programming_upload",)
             if args.kafka_tls:
                 command.extend(("-e", "GRADED_KAFKA_TLS=1"))
             command.extend((

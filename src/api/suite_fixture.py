@@ -42,9 +42,10 @@ def _request(session: requests.Session, method: str, path: str, expected: int, *
     return response.json()
 
 
-def create_programming_draft(
-    admin: AuthContext, topic_id: str, title: str, statement: str, sample: dict
-) -> str:
+def create_programming_draft(admin: AuthContext, topic_id: str, title: str, statement: str, cases: list[dict]) -> str:
+    samples = [case for case in cases if not case.get("hidden", False)]
+    if not samples:
+        raise ValueError("A programming draft requires a public sample")
     with _fixture_session(admin) as session:
         draft = _request(
             session,
@@ -57,7 +58,7 @@ def create_programming_draft(
                 "statement": statement,
                 "task_type": "programming",
                 "difficulty": "easy",
-                "examples": [{"input": sample["input"], "output": sample["output"]}],
+                "examples": [{"input": sample["input"], "output": sample["output"]} for sample in samples],
                 "source": {
                     "source_id": "graded-e2e",
                     "source_name": "Overmindv E2E",

@@ -367,6 +367,15 @@ def verify_running(containers, expected, project):
     return observed
 
 
+def release_features(services):
+    if "recommendations" not in services:
+        return {}
+    enabled = services["recommendations"].get("environment", {}).get("AI_ENABLED")
+    if not isinstance(enabled, str) or enabled not in {"true", "false"}:
+        raise ValueError("release requires an explicit canonical AI_ENABLED value")
+    return {"ai_enabled": enabled == "true"}
+
+
 def verify_clamav(release, infra):
     if ref := release.images.get("clamav"):
         print("Check the published ClamAV image", flush=True)
@@ -463,6 +472,7 @@ def main():
             "sources": release.sources,
             "tests_commit": tests,
             "containers": observed,
+            "features": release_features(services),
         }
         if clamav is not None:
             receipt["runtime_checks"] = {"clamav": clamav}
