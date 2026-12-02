@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from unittest.mock import Mock
+from xml.etree import ElementTree
 
 import pytest
 
@@ -87,3 +88,49 @@ def test_release_receipt_requires_both_languages(tmp_path):
     graded.verify_scenarios(raw, ("python", "go"))
     with pytest.raises(RuntimeError, match="did not all pass"):
         graded.verify_scenarios(raw, ("python", "go", "missing"))
+
+
+SECURITY_CASES = (
+    "test_logout_revokes_only_current_session",
+    "test_cookie_session_refresh_and_logout",
+    "test_submission_access_is_scoped_to_student",
+    "test_saved_plans_keep_owner_progress_private",
+    "test_private_attachments_are_listed_and_downloaded_by_owner",
+    "test_first_review_keeps_drafts_in_owner_catalog",
+    "test_unpublished_draft_is_visible_only_to_author",
+)
+
+
+def test_published_release_requires_programming_and_security_scenarios(tmp_path):
+    programming = (
+        "test_samples_and_graded_on_the_real_judge[python]",
+        "test_samples_and_graded_on_the_real_judge[go]",
+        "test_python_dynamic_programming_upload",
+    )
+    expected = {name: f"tests/test_programming_flow.py::{name}" for name in programming}
+    expected.update({name: f"tests/test_security_boundaries.py::{name}" for name in SECURITY_CASES})
+    assert graded.release_scenarios() == expected
+
+    suite = ElementTree.Element("testsuite")
+    for name in expected:
+        ElementTree.SubElement(suite, "testcase", name=name)
+    raw = tmp_path / "release-junit.xml"
+    ElementTree.ElementTree(suite).write(raw, encoding="utf-8")
+    graded.verify_scenarios(raw, tuple(graded.release_scenarios()))
+
+
+@pytest.mark.parametrize("name", SECURITY_CASES)
+@pytest.mark.parametrize("outcome", ["missing", "skipped"])
+def test_release_receipt_rejects_missing_or_skipped_security_case(tmp_path, name, outcome):
+    suite = ElementTree.Element("testsuite")
+    for case_name in graded.release_scenarios():
+        if case_name == name and outcome == "missing":
+            continue
+        case = ElementTree.SubElement(suite, "testcase", name=case_name)
+        if case_name == name:
+            ElementTree.SubElement(case, outcome)
+    raw = tmp_path / "release-junit.xml"
+    ElementTree.ElementTree(suite).write(raw, encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="did not all pass"):
+        graded.verify_scenarios(raw, tuple(graded.release_scenarios()))
