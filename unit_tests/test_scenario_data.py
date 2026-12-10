@@ -107,3 +107,40 @@ def test_null_uuid_cannot_be_registered_for_cleanup(api):
     with pytest.raises(ValueError, match="Empty topic ID"), ExitStack() as cleanup:
         ScenarioData(api, cleanup).topic(ADMIN, "Practice")
     api.delete_topic.assert_not_called()
+
+
+def test_reviewer_grant_is_removed_before_the_account(api, monkeypatch):
+    grant = Mock()
+    monkeypatch.setattr("src.scenario_data.set_review_grant", grant)
+    timeline = Mock()
+    timeline.attach_mock(grant, "grant")
+    timeline.attach_mock(api.delete_user, "delete_user")
+    with ExitStack() as cleanup:
+        reviewer = ScenarioData(api, cleanup).reviewer(ADMIN, TOPIC_ID)
+        assert not reviewer.is_admin
+
+    assert timeline.mock_calls == [
+        call.grant(ADMIN, TOPIC_ID, reviewer.user_id, enabled=True),
+        call.grant(ADMIN, TOPIC_ID, reviewer.user_id, enabled=False),
+        call.delete_user(reviewer, reviewer.user_id),
+    ]
+
+
+def test_reviewer_fixture_uses_current_users_audit_reasons(monkeypatch):
+    from src.api.reviewer_fixture import set_review_grant
+
+    session = Mock()
+    session.request.return_value.status_code = 204
+    client = Mock()
+    client.__enter__ = Mock(return_value=session)
+    client.__exit__ = Mock(return_value=False)
+    monkeypatch.setenv("OVM_E2E_ISOLATED_STACK", "1")
+    monkeypatch.setenv("REVIEW_FIXTURE_USERS_URL", "http://127.0.0.1:18084")
+    monkeypatch.setattr("src.api.reviewer_fixture.requests.Session", lambda: client)
+
+    set_review_grant(ADMIN, TOPIC_ID, OWNER_ID, enabled=True)
+    set_review_grant(ADMIN, TOPIC_ID, OWNER_ID, enabled=False)
+    assert [(item.args[0], item.kwargs["json"]["reason"]) for item in session.request.call_args_list] == [
+        ("PUT", "editorial_assignment"),
+        ("DELETE", "assignment_ended"),
+    ]
