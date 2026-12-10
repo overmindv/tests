@@ -17,3 +17,21 @@
 - Проверки: `make -C ../infra agent-verify SERVICE=tests DRY_RUN=1` показывает команды.
 - В конце приведи фактические результаты и непроверенные места; сохрани следующий шаг.
 - Не публикуй, не очищай БД и не отправляй изменения автоматически.
+
+## Фикстура рецензента
+
+`material_review_actors` создаёт отдельную тему, автора и рецензента. Фикстура
+отзывает право на тему перед удалением учётных записей. Для проверки выдачи права
+на локальном тестовом стеке подключите `review-fixtures.compose.yml` к основному
+Compose. Из каталога `infra`:
+
+```sh
+export REVIEW_FIXTURE_READ_TOKEN="$(openssl rand -hex 32)"
+docker compose -f docker-compose.yml -f ../tests/review-fixtures.compose.yml up -d users
+```
+
+Запускайте проверки с `OVM_E2E_ISOLATED_STACK=1`. При запуске pytest с хоста
+используется `http://127.0.0.1:18084`, из контейнера задайте
+`REVIEW_FIXTURE_USERS_URL=http://users:8080`. Новые операции планов и Rating
+требуют совместимой версии Gateway. Фикстура проверяет выдачу права в Users.
+Подбор рецензентов в Content проверяется в сценарии публикации.
