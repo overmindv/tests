@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
@@ -250,14 +251,15 @@ def test_adaptive_goal_and_plan_keep_request_versions_inside_gateway_facade(gate
     api, reply, received, _ = gateway_stub
     reply({"data": {"saveLearnerProfile": {"availability": {"weeklyMinutes": 120, "timezone": "UTC", "version": 1}}}})
     profile = api.learning.save_availability(
-        OWNER, weekly_minutes=120, timezone="UTC", expected_version=0, request_id="profile-req"
+        OWNER, weekly_minutes=120, timezone="UTC", expected_version=0
     )
     assert profile.availability.version == 1
     request = sent(received)
+    request_id = request.pop("requestId")
+    assert str(UUID(request_id)) == request_id
     assert request == {
         "input": {"weeklyMinutes": 120, "timezone": "UTC"},
         "expectedVersion": 0,
-        "requestId": "profile-req",
     }
 
     reply(
@@ -278,10 +280,12 @@ def test_adaptive_goal_and_plan_keep_request_versions_inside_gateway_facade(gate
         }
     )
     plan = api.learning.generate_study_plan(
-        OWNER, "goal", goal_version=3, availability_version=1, plan_version=1, request_id="plan-req"
+        OWNER, "goal", goal_version=3, availability_version=1, plan_version=1
     )
     assert plan.nextStep == 1
-    assert sent(received)["planVersion"] == 1
+    request = sent(received)
+    assert request["planVersion"] == 1
+    assert str(UUID(request["requestId"])) == request["requestId"]
 
 
 def test_rating_pages_pass_cursors_and_keep_private_history_owner_scoped(gateway_stub):
