@@ -1,14 +1,14 @@
 {
-  "infra": "a27d42c47c1b8abfc1d3088fc40afcf3067cee22",
+  "infra": "2e0bf7d0332e7e5e3615a40044a56cca1f5f6fbf",
   "users": "ca3375963b99b8487bf4d6f2aef9d432e397e818",
   "entities": "9b42b6a249c0baf02761a7374c9ca07b31da41b8",
-  "tasks": "3de6a44248bcc3781707b77df342ede507ca98e7",
+  "tasks": "7e4bf5851bf9ceb4e6140be381d094e8d2174308",
   "task-hunter": "897706a1d3d587f9755cebba37fafd4f49963a8b",
   "recommendations": "5bc03c90b2b5137dc133c749417b73a653f33941",
   "sandbox": "e326991a608af4e402e516e99b39aea649fcd14d",
   "content": "254e194eec8e9e54f12370085887c9afd13f9662",
   "media": "b0926c6c2edf730e570c4b7bfb3c12336f984f5a",
   "feed": "938006e2a8253793425d48acc5b149c7c1b6ac4c",
-  "frontend": "dbcfb2e57e3b5d16da8221f52c6ccfb3e666bdc9",
-  "api-gateway": "4410061f4b2e368c8fa18f9a02f07505ba60dec7"
+  "frontend": "1e5c277b6bb481169620f44bec048ddf9bce6368",
+  "api-gateway": "afa7e775b00ea3ff736cd0b42126b6ca064aaee2"
 }

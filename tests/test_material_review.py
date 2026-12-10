@@ -70,6 +70,17 @@ def test_material_review_rebase_and_restore(api, admin, material_review_actors, 
 
     with report.step("Автор публикует первую версию после согласования"):
         first = api.materials.submit_publication(author, material_id=draft.id, expected_revision_id=draft.revision.id)
+        own = api.materials.change(author, first.id)
+        asserts.equal(own.head.id, first.head.id, "Автор открывает свою заявку")
+        history = api.materials.change_history(author, first.id)
+        asserts.equal([entry.id for entry in history.items], [first.head.id], "Автор видит ревизию в истории")
+        for read in (api.materials.change, api.materials.change_history):
+            with pytest.raises(HttpError) as hidden:
+                read(contributor, first.id)
+            asserts.equal(
+                hidden.value.response, {"errors": [{"extensions": {"code": "NOT_FOUND"}}]},
+                "Постороннему недоступна заявка на публикацию и её история",
+            )
         _approve(api, author, first, reviewers)
         initial = api.materials.merge(author, proposal_id=first.id, expected_head_id=first.head.id)
         asserts.is_true(_published(api, contributor, draft.id).source == original, "Читателю открыт исходный текст")

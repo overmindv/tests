@@ -135,6 +135,14 @@ def test_adaptive_learning_plan(api, admin, regular_user, scenario_data):
         asserts.equal(plan.weeklyMinutes, 60, "Используется сохранённый недельный бюджет")
         asserts.equal(api.learning.study_plan(regular_user, goal.id), plan, "План доступен после повторного открытия")
 
+        reader = scenario_data.user()
+        with pytest.raises(HttpError) as hidden:
+            api.learning.study_plan(reader, goal.id)
+        asserts.equal(
+            hidden.value.response, {"errors": [{"extensions": {"code": "NOT_FOUND"}}]},
+            "Другой студент не может открыть план по ID цели",
+        )
+
         asserts.is_true(all(week.plannedMinutes <= week.capacityMinutes <= 60 for week in plan.weeks), "Недели укладываются в бюджет")
         items = [item for week in plan.weeks for item in week.items]
         first = next(item for item in items if item.ordinal == plan.nextStep)
