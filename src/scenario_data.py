@@ -8,6 +8,8 @@ from uuid import UUID
 
 from src import generate, report
 from src.api.gateway import AuthContext, Gateway, Task
+from src.api.learning import LearnerGoal
+from src.api.reviewer_fixture import set_review_grant
 
 
 class ScenarioData:
@@ -24,6 +26,34 @@ class ScenarioData:
             raise RuntimeError("Registration did not return the new test account")
         self._keep("user", actor.user_id, actor, self._api.delete_user)
         return actor
+
+    def reviewer(self, admin: AuthContext, topic_id: str) -> AuthContext:
+        actor = self.user()
+        self._cleanup.callback(set_review_grant, admin, topic_id, actor.user_id, enabled=False)
+        set_review_grant(admin, topic_id, actor.user_id, enabled=True)
+        return actor
+
+    def learner_goal(
+        self,
+        actor: AuthContext,
+        *,
+        title: str,
+        topic_ids: list[str],
+        weekly_minutes: int,
+    ) -> LearnerGoal:
+        goal = self._api.learning.create_learner_goal(
+            actor,
+            title=title,
+            topic_ids=topic_ids,
+            weekly_minutes=weekly_minutes,
+        )
+
+        def delete_goal(owner: AuthContext, goal_id: str) -> bool:
+            current = self._api.learning.learner_goal(owner, goal_id)
+            return self._api.learning.delete_learner_goal(owner, goal_id, expected_version=current.version)
+
+        self._keep("learner goal", goal.id, actor, delete_goal)
+        return goal
 
     def topic(self, admin: AuthContext, title: str) -> str:
         topic = self._api.create_topic(admin, f"{title} {generate.uuid4()}")

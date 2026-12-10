@@ -123,9 +123,16 @@ def test_schedule_metadata_is_opt_in_for_older_gateway(gateway_stub):
     api.learning.practice_schedule(OWNER, ["topic"])
     assert "learningMetadata" not in received[-1][0]["query"]
     metadata = {"estimatedMinutes": 90, "outcomes": ["Explain complexity"]}
-    reply({"data": {"practicePlan": {
-        **SCHEDULE, "topicInsights": [{**SCHEDULE["topicInsights"][0], "learningMetadata": metadata}],
-    }}})
+    reply(
+        {
+            "data": {
+                "practicePlan": {
+                    **SCHEDULE,
+                    "topicInsights": [{**SCHEDULE["topicInsights"][0], "learningMetadata": metadata}],
+                }
+            }
+        }
+    )
     plan = api.learning.practice_schedule(OWNER, ["topic"], with_metadata=True)
     assert "learningMetadata" in received[-1][0]["query"]
     assert plan.topicInsights[0].learningMetadata.model_dump() == metadata
@@ -237,3 +244,87 @@ def test_invalid_saved_plan_list_does_not_echo_private_payload(gateway_stub):
         api.learning.list_saved(OWNER)
     assert GOAL not in str(invalid.value)
     assert attachments == []
+
+
+def test_adaptive_goal_and_plan_keep_request_versions_inside_gateway_facade(gateway_stub):
+    api, reply, received, _ = gateway_stub
+    reply({"data": {"saveLearnerProfile": {"availability": {"weeklyMinutes": 120, "timezone": "UTC", "version": 1}}}})
+    profile = api.learning.save_availability(
+        OWNER, weekly_minutes=120, timezone="UTC", expected_version=0, request_id="profile-req"
+    )
+    assert profile.availability.version == 1
+    request = sent(received)
+    assert request == {
+        "input": {"weeklyMinutes": 120, "timezone": "UTC"},
+        "expectedVersion": 0,
+        "requestId": "profile-req",
+    }
+
+    reply(
+        {
+            "data": {
+                "generateLearningPlan": {
+                    "goalId": "goal",
+                    "version": 2,
+                    "stale": False,
+                    "weeklyMinutes": 60,
+                    "timezone": "UTC",
+                    "nextStep": 1,
+                    "blockedReason": None,
+                    "goalDemonstrated": False,
+                    "weeks": [],
+                }
+            }
+        }
+    )
+    plan = api.learning.generate_study_plan(
+        OWNER, "goal", goal_version=3, availability_version=1, plan_version=1, request_id="plan-req"
+    )
+    assert plan.nextStep == 1
+    assert sent(received)["planVersion"] == 1
+
+
+def test_rating_pages_pass_cursors_and_keep_private_history_owner_scoped(gateway_stub):
+    api, reply, received, attachments = gateway_stub
+    reply(
+        {
+            "data": {
+                "leaderboard": {
+                    "entries": [
+                        {"userId": "user-1", "displayName": "One", "points": 10},
+                        {"userId": "user-2", "displayName": "Two", "points": 10},
+                    ],
+                    "nextCursor": "next+",
+                }
+            }
+        }
+    )
+    board = api.rating.leaderboard(mode="LEARNING", limit=2)
+    assert [entry.userId for entry in board.entries] == ["user-1", "user-2"]
+    assert board.nextCursor == "next+"
+    assert "Authorization" not in received[-1][1]
+
+    reply(
+        {
+            "data": {
+                "scoreHistory": {
+                    "entries": [
+                        {
+                            "id": "entry",
+                            "track": "CONTRIBUTION",
+                            "reason": "reversal",
+                            "points": -5,
+                            "occurredAt": "2026-12-10T00:00:00Z",
+                        },
+                    ],
+                    "nextCursor": None,
+                }
+            }
+        }
+    )
+    ledger = api.rating.history(OWNER, cursor="next+")
+    assert ledger.entries[0].points == -5
+    request = sent(received)
+    assert request == {"limit": 20, "cursor": "next+"}
+    assert "userId" not in received[-1][0]["query"]
+    assert not attachments

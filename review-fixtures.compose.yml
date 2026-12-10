@@ -1,0 +1,7 @@
+services:
+  users:
+    environment:
+      USERS_ENTITIES_URL: http://entities:8080
+      USERS_REVIEW_GRANTS_TOKEN: ${REVIEW_FIXTURE_READ_TOKEN:?set a dedicated fixture token}
+    ports:
+      - "127.0.0.1:18084:8080"

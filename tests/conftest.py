@@ -40,3 +40,19 @@ def scenario_data(api: Gateway) -> Iterator[ScenarioData]:
 @pytest.fixture(scope="function")
 def regular_user(scenario_data: ScenarioData) -> AuthContext:
     return scenario_data.user()
+
+
+@pytest.fixture(scope="function")
+def learner_pair(scenario_data: ScenarioData) -> tuple[AuthContext, AuthContext]:
+    """Два независимых аккаунта для проверки доступа к целям и истории начислений."""
+    return scenario_data.user(), scenario_data.user()
+
+
+@pytest.fixture(scope="function")
+def material_review_actors(
+    scenario_data: ScenarioData,
+    admin: AuthContext,
+) -> tuple[str, AuthContext, AuthContext]:
+    """Отдельная тема, автор и рецензент с правом только на эту тему."""
+    topic_id = scenario_data.topic(admin, "Тема проверки материала")
+    return topic_id, scenario_data.user(), scenario_data.reviewer(admin, topic_id)

@@ -19,6 +19,7 @@ from src.api.graphql_client import GraphQLClient
 from src.api.learning import LearningGateway, PracticePlan
 from src.api.materials import MaterialGateway
 from src.api.media import MediaGateway
+from src.api.rating import RatingGateway
 from src.configuration import config
 
 # ------------------------------- Модели ответов -------------------------------
@@ -256,6 +257,7 @@ class Gateway:
         self.catalog = CatalogGateway(self.gql)
         self.learning = LearningGateway(self.gql)
         self.materials = MaterialGateway(self.gql)
+        self.rating = RatingGateway(self.gql)
         self.feed = FeedGateway(self.gql)
         self.media = MediaGateway(self.gql)
 
