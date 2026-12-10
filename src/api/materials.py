@@ -214,14 +214,18 @@ class MaterialGateway:
         slug: str,
         source: str,
         topic_ids: list[str] | None = None,
+        estimated_minutes: int | None = None,
     ) -> Material:
         values = {"type": "note", "title": title, "slug": slug, "source": source}
+        learning = {"topicIds": topic_ids or []}
+        if estimated_minutes is not None:
+            learning["estimatedMinutes"] = estimated_minutes
         return self._mutate(
             actor,
             "createMaterialDraft",
             "CreateMaterialDraftInput",
             _MATERIAL,
-            {**values, "learning": {"topicIds": topic_ids or []}},
+            {**values, "learning": learning},
             Material,
         )
 

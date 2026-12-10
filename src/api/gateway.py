@@ -353,6 +353,7 @@ class Gateway:
         examples: list[dict] | None = None,
         constraints: list[str] | None = None,
         topic_id: str | None = None,
+        estimated_minutes: int | None = None,
     ) -> Task:
         task_input: dict[str, Any] = {
             "title": title,
@@ -363,6 +364,8 @@ class Gateway:
         }
         if topic_id is not None:
             task_input["topicId"] = topic_id
+        if estimated_minutes is not None:
+            task_input["estimatedMinutes"] = estimated_minutes
         if tags is not None:
             task_input["tags"] = tags
         if examples is not None:
