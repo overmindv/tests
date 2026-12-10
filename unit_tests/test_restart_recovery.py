@@ -172,3 +172,18 @@ def test_disk_recovery_releases_only_the_filler(tmp_path, monkeypatch, observed_
 
     assert commands[-2] == ("dd", "if=/dev/zero", f"of={mount}/filler", "bs=1048576", "count=16")
     assert commands[-1] == ("truncate", "-s", "0", "--", f"{mount}/filler")
+
+
+def test_learning_recovery_uses_gateway_of_the_selected_project(monkeypatch):
+    def docker(*args, **kwargs):
+        if args[0] == "ps":
+            assert f"label=com.docker.compose.project={PROJECT}" in args
+            assert "label=com.docker.compose.service=api-gateway" in args
+            return CONTAINER
+        assert args == ("port", CONTAINER, "8081/tcp")
+        return "127.0.0.1:19801"
+
+    monkeypatch.setattr(restart_recovery, "_docker", docker)
+    restart_recovery._check_fixture_gateway(PROJECT, "http://127.0.0.1:19801")
+    with pytest.raises(ValueError, match="project's loopback Gateway"):
+        restart_recovery._check_fixture_gateway(PROJECT, "http://127.0.0.1:19802")

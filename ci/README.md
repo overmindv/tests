@@ -127,6 +127,29 @@ OVM_E2E_ISOLATED_STACK=1 OVM_ADAPTIVE_PLAN_E2E=1 .venv/bin/python -m pytest -q t
 Recommendations `TestKafkaEvidenceCommit` и
 `TestPostgresGoalCompletionRollsBackAndReopensOnCorrection`.
 
+## Проверка восстановления доставки оценок
+
+Используйте чистый одноразовый стенд с Kafka, Tasks, Recommendations и Rating.
+Включите отправку и приём учебных оценок, а также учебные начисления Rating.
+Топик `learning.outcome.v1` должен иметь одну партицию и начинаться с нулевого
+смещения. Проект Docker должен иметь уникальное имя вида
+`ovm-graded-<16 шестнадцатеричных цифр>` и сервисы `kafka`, `recommendations-db` и `api-gateway`. Опубликуйте
+порт Gateway 8081 только на loopback (127.0.0.1).
+Контроллер ожидает рабочую проверку здоровья Kafka, порт 9092 внутри контейнера
+и стандартные переменные PostgreSQL в контейнере `recommendations-db`.
+
+Задайте локальный `BASE_URL` и реквизиты bootstrap-администратора стенда.
+Из каталога Tests запустите:
+
+```sh
+OVM_E2E_ISOLATED_STACK=1 .venv/bin/python scripts/restart_recovery.py --project "$PROJECT"
+```
+
+Контроллер останавливает Kafka, студент получает два результата и повторяет
+запрос на оценку. После запуска брокера контроллер отправляет те же записи в
+обратном порядке и ждёт подтверждения от Recommendations и Rating.
+В отчёт попадают только количество оценок и число начислений.
+
 ## Расположение полного gate
 
 Recommendations — закрытый репозиторий, deploy keys запрещены организацией. Поэтому
