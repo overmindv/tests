@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from src import generate
 from src.api.catalog import LearningMetadata
@@ -156,6 +156,112 @@ _REVISION_ARGS = {"id": "ID!", "revision": "Int!"}
 _SAVED_LIST = TypeAdapter(list[SavedPlanSummary], config=ConfigDict(hide_input_in_errors=True))
 _OPTIONAL_GOAL = TypeAdapter(PracticeGoal | None, config=ConfigDict(hide_input_in_errors=True))
 _BOOL = TypeAdapter(bool, config=ConfigDict(hide_input_in_errors=True, strict=True))
+
+
+class LearnerAvailability(_LearningResponse):
+    weeklyMinutes: int
+    timezone: str
+    version: int
+
+
+class LearnerProfile(_LearningResponse):
+    availability: LearnerAvailability | None
+
+
+class LearnerGoal(_LearningResponse):
+    id: str
+    title: str
+    targetTopics: list[str]
+    active: bool
+    weeklyMinutes: int
+    timezone: str
+    version: int
+
+
+class DiagnosticTask(_LearningResponse):
+    taskId: str
+    taskVersionId: str
+    topicId: str
+
+
+class DiagnosticCoverage(_LearningResponse):
+    topicId: str
+    assigned: int
+    assessed: int
+    observation: str
+    uncertainty: str
+
+
+class DiagnosticReport(_LearningResponse):
+    assigned: int
+    assessed: int
+    topics: list[DiagnosticCoverage]
+
+
+class LearnerDiagnostic(_LearningResponse):
+    id: str
+    goalId: str
+    goalVersion: int
+    status: str
+    tasks: list[DiagnosticTask]
+    report: DiagnosticReport | None
+
+
+class StudyPlanItem(_LearningResponse):
+    ordinal: int
+    stage: str
+    kind: str
+    resourceId: str
+    revisionId: str
+    topicId: str
+    estimatedMinutes: int
+    activityCompletedAt: str | None
+    assessment: StudyPlanAssessment | None
+
+
+class StudyPlanAssessment(_LearningResponse):
+    verdict: str
+    gradedAt: str
+
+
+class StudyPlanWeek(_LearningResponse):
+    from_: str = Field(alias="from")
+    through: str
+    capacityMinutes: int
+    plannedMinutes: int
+    items: list[StudyPlanItem]
+
+
+class AdaptiveStudyPlan(_LearningResponse):
+    goalId: str
+    version: int
+    stale: bool
+    weeklyMinutes: int
+    timezone: str
+    nextStep: int | None
+    blockedReason: str | None
+    goalDemonstrated: bool
+    weeks: list[StudyPlanWeek]
+
+
+class PlanFeedback(_LearningResponse):
+    requestId: str
+    planVersion: int
+    action: str
+
+
+_LEARNER_AVAILABILITY = "availability { weeklyMinutes timezone version }"
+_LEARNER_GOAL = "id title targetTopics active weeklyMinutes timezone version"
+_LEARNER_DIAGNOSTIC = (
+    "id goalId goalVersion status tasks { taskId taskVersionId topicId }"
+    " report { assigned assessed topics { topicId assigned assessed observation uncertainty } }"
+)
+_ADAPTIVE_PLAN = (
+    "goalId version stale weeklyMinutes timezone nextStep blockedReason goalDemonstrated"
+    " weeks { from through capacityMinutes plannedMinutes items { ordinal stage kind resourceId revisionId topicId"
+    " estimatedMinutes activityCompletedAt assessment { verdict gradedAt } } }"
+)
+_FeedbackAction = Literal["TOO_EASY", "TOO_HARD", "NOT_RELEVANT", "SKIP", "PAUSE", "RESUME", "SET_BUDGET"]
 
 
 class LearningGateway:
@@ -343,6 +449,243 @@ class LearningGateway:
             _REVISION_ARGS,
             id=plan_id,
             revision=revision,
+        )
+
+    def learner_profile(self, actor: AuthContext) -> LearnerProfile:
+        return self._call(actor, "query", "learnerProfile", _LEARNER_AVAILABILITY, LearnerProfile.model_validate)
+
+    def save_availability(
+        self,
+        actor: AuthContext,
+        *,
+        weekly_minutes: int,
+        timezone: str,
+        expected_version: int,
+        request_id: str | None = None,
+    ) -> LearnerProfile:
+        return self._call(
+            actor,
+            "mutation",
+            "saveLearnerProfile",
+            _LEARNER_AVAILABILITY,
+            LearnerProfile.model_validate,
+            {"input": "LearnerAvailabilityInput!", "expectedVersion": "Int!", "requestId": "ID!"},
+            input={"weeklyMinutes": weekly_minutes, "timezone": timezone},
+            expectedVersion=expected_version,
+            requestId=request_id or generate.uuid4(),
+        )
+
+    def learner_goal(self, actor: AuthContext, goal_id: str) -> LearnerGoal:
+        return self._call(
+            actor,
+            "query",
+            "learnerGoal",
+            _LEARNER_GOAL,
+            LearnerGoal.model_validate,
+            {"id": "ID!"},
+            id=goal_id,
+        )
+
+    def create_learner_goal(
+        self,
+        actor: AuthContext,
+        *,
+        title: str,
+        topic_ids: list[str],
+        weekly_minutes: int,
+        deadline: str | None = None,
+        languages: list[str] | None = None,
+        request_id: str | None = None,
+    ) -> LearnerGoal:
+        return self._call(
+            actor,
+            "mutation",
+            "createLearnerGoal",
+            _LEARNER_GOAL,
+            LearnerGoal.model_validate,
+            {"input": "LearnerGoalInput!", "requestId": "ID!"},
+            input={
+                "title": title,
+                "targetTopics": topic_ids,
+                "deadline": deadline,
+                "weeklyMinutes": weekly_minutes,
+                "active": True,
+                "languages": languages or [],
+                "formats": [],
+                "selfAssessments": [],
+            },
+            requestId=request_id or generate.uuid4(),
+        )
+
+    def delete_learner_goal(
+        self,
+        actor: AuthContext,
+        goal_id: str,
+        *,
+        expected_version: int,
+        request_id: str | None = None,
+    ) -> bool:
+        return self._call(
+            actor,
+            "mutation",
+            "deleteLearnerGoal",
+            "",
+            TypeAdapter(bool).validate_python,
+            {"id": "ID!", "expectedVersion": "Int!", "requestId": "ID!"},
+            id=goal_id,
+            expectedVersion=expected_version,
+            requestId=request_id or generate.uuid4(),
+        )
+
+    def diagnostic(self, actor: AuthContext, goal_id: str) -> LearnerDiagnostic:
+        return self._call(
+            actor,
+            "query",
+            "learnerDiagnostic",
+            _LEARNER_DIAGNOSTIC,
+            LearnerDiagnostic.model_validate,
+            {"goalId": "ID!"},
+            goalId=goal_id,
+        )
+
+    def start_diagnostic(
+        self,
+        actor: AuthContext,
+        goal_id: str,
+        *,
+        goal_version: int,
+        budget_minutes: int = 0,
+    ) -> LearnerDiagnostic:
+        return self._call(
+            actor,
+            "mutation",
+            "startLearnerDiagnostic",
+            _LEARNER_DIAGNOSTIC,
+            LearnerDiagnostic.model_validate,
+            {"goalId": "ID!", "goalVersion": "Int!", "budgetMinutes": "Int!"},
+            goalId=goal_id,
+            goalVersion=goal_version,
+            budgetMinutes=budget_minutes,
+        )
+
+    def skip_diagnostic(self, actor: AuthContext, goal_id: str, *, goal_version: int) -> LearnerDiagnostic:
+        return self._call(
+            actor,
+            "mutation",
+            "skipLearnerDiagnostic",
+            _LEARNER_DIAGNOSTIC,
+            LearnerDiagnostic.model_validate,
+            {"goalId": "ID!", "goalVersion": "Int!"},
+            goalId=goal_id,
+            goalVersion=goal_version,
+        )
+
+    def finish_diagnostic(
+        self,
+        actor: AuthContext,
+        goal_id: str,
+        *,
+        goal_version: int,
+        session_id: str,
+        allow_partial: bool = False,
+    ) -> LearnerDiagnostic:
+        return self._call(
+            actor,
+            "mutation",
+            "finalizeLearnerDiagnostic",
+            _LEARNER_DIAGNOSTIC,
+            LearnerDiagnostic.model_validate,
+            {"goalId": "ID!", "goalVersion": "Int!", "sessionId": "ID!", "allowPartial": "Boolean!"},
+            goalId=goal_id,
+            goalVersion=goal_version,
+            sessionId=session_id,
+            allowPartial=allow_partial,
+        )
+
+    def study_plan(self, actor: AuthContext, goal_id: str) -> AdaptiveStudyPlan:
+        return self._call(
+            actor,
+            "query",
+            "currentLearningPlan",
+            _ADAPTIVE_PLAN,
+            AdaptiveStudyPlan.model_validate,
+            {"goalId": "ID!"},
+            goalId=goal_id,
+        )
+
+    def generate_study_plan(
+        self,
+        actor: AuthContext,
+        goal_id: str,
+        *,
+        goal_version: int,
+        availability_version: int,
+        plan_version: int,
+        request_id: str | None = None,
+    ) -> AdaptiveStudyPlan:
+        return self._call(
+            actor,
+            "mutation",
+            "generateLearningPlan",
+            _ADAPTIVE_PLAN,
+            AdaptiveStudyPlan.model_validate,
+            {
+                "goalId": "ID!",
+                "goalVersion": "Int!",
+                "availabilityVersion": "Int!",
+                "planVersion": "Int!",
+                "requestId": "ID!",
+            },
+            goalId=goal_id,
+            goalVersion=goal_version,
+            availabilityVersion=availability_version,
+            planVersion=plan_version,
+            requestId=request_id or generate.uuid4(),
+        )
+
+    def plan_feedback(
+        self,
+        actor: AuthContext,
+        goal_id: str,
+        *,
+        plan_version: int,
+        action: _FeedbackAction,
+        ordinal: int | None = None,
+        weekly_minutes: int | None = None,
+        request_id: str | None = None,
+    ) -> PlanFeedback:
+        return self._call(
+            actor,
+            "mutation",
+            "submitLearningPlanFeedback",
+            "requestId planVersion action",
+            PlanFeedback.model_validate,
+            {"goalId": "ID!", "input": "LearnerStudyPlanFeedbackInput!", "requestId": "ID!"},
+            goalId=goal_id,
+            input={"planVersion": plan_version, "action": action, "ordinal": ordinal, "weeklyMinutes": weekly_minutes},
+            requestId=request_id or generate.uuid4(),
+        )
+
+    def advance_study_step(
+        self,
+        actor: AuthContext,
+        goal_id: str,
+        *,
+        plan_version: int,
+        ordinal: int,
+        assess: bool = False,
+    ) -> AdaptiveStudyPlan:
+        field = "recordLearningPlanStepAssessment" if assess else "completeLearningPlanStepActivity"
+        return self._call(
+            actor,
+            "mutation",
+            field,
+            _ADAPTIVE_PLAN,
+            AdaptiveStudyPlan.model_validate,
+            {"goalId": "ID!", "planVersion": "Int!", "ordinal": "Int!"},
+            goalId=goal_id,
+            planVersion=plan_version,
+            ordinal=ordinal,
         )
 
     def _call(
