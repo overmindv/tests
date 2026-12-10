@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -472,7 +473,7 @@ class LearningGateway:
             {"input": "LearnerAvailabilityInput!", "expectedVersion": "Int!", "requestId": "ID!"},
             input={"weeklyMinutes": weekly_minutes, "timezone": timezone},
             expectedVersion=expected_version,
-            requestId=request_id or generate.uuid4(),
+            requestId=request_id or str(uuid4()),
         )
 
     def learner_goal(self, actor: AuthContext, goal_id: str) -> LearnerGoal:
@@ -514,7 +515,7 @@ class LearningGateway:
                 "formats": [],
                 "selfAssessments": [],
             },
-            requestId=request_id or generate.uuid4(),
+            requestId=request_id or str(uuid4()),
         )
 
     def delete_learner_goal(
@@ -534,7 +535,7 @@ class LearningGateway:
             {"id": "ID!", "expectedVersion": "Int!", "requestId": "ID!"},
             id=goal_id,
             expectedVersion=expected_version,
-            requestId=request_id or generate.uuid4(),
+            requestId=request_id or str(uuid4()),
         )
 
     def diagnostic(self, actor: AuthContext, goal_id: str) -> LearnerDiagnostic:
@@ -640,7 +641,7 @@ class LearningGateway:
             goalVersion=goal_version,
             availabilityVersion=availability_version,
             planVersion=plan_version,
-            requestId=request_id or generate.uuid4(),
+            requestId=request_id or str(uuid4()),
         )
 
     def plan_feedback(
@@ -663,7 +664,7 @@ class LearningGateway:
             {"goalId": "ID!", "input": "LearnerStudyPlanFeedbackInput!", "requestId": "ID!"},
             goalId=goal_id,
             input={"planVersion": plan_version, "action": action, "ordinal": ordinal, "weeklyMinutes": weekly_minutes},
-            requestId=request_id or generate.uuid4(),
+            requestId=request_id or str(uuid4()),
         )
 
     def advance_study_step(

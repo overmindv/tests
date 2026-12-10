@@ -105,6 +105,28 @@ OVM_E2E_ISOLATED_STACK=1 OVM_MATERIAL_REVIEW_E2E=1 .venv/bin/python -m pytest -q
 конфликт публикаций, перенос правки и возврат старого текста новой версией.
 Созданные материалы остаются в одноразовой базе до завершения прогона.
 
+## Проверка учебного плана
+
+Используйте одноразовый стенд для проверки публикации материалов, дополнив его
+Tasks, Recommendations и Kafka. Нужен Gateway с полем `ITTaskInput.estimatedMinutes`.
+В Tasks включите публикацию оценок (`TASKS_LEARNING_OUTCOMES_ENABLED=true`), в
+Content включите события материалов (`CONTENT_ACTIVITY_ENABLED=true`). В
+Recommendations подключите снимки каталога Entities, задач и материалов, включите
+учебные события, оценку знаний и адаптивные планы с фиксированными политиками.
+Параметры политик описаны в конфигурации Recommendations. Для локального
+пересчёта достаточно окна `RECOMMENDATIONS_STUDY_ADAPTATION_WINDOW=2s`.
+
+```sh
+OVM_E2E_ISOLATED_STACK=1 OVM_ADAPTIVE_PLAN_E2E=1 .venv/bin/python -m pytest -q tests/test_learning_plan.py
+```
+
+Сценарий проверяет порядок тем, неопределённость диагностики и недельный бюджет.
+Студент читает опубликованный материал, отправляет решение на оценку и меняет
+бюджет. В пересчитанном плане должна сохраниться та же подтверждённая оценка.
+Повтор доставки одного события дополнительно проверяют компонентные тесты
+Recommendations `TestKafkaEvidenceCommit` и
+`TestPostgresGoalCompletionRollsBackAndReopensOnCorrection`.
+
 ## Расположение полного gate
 
 Recommendations — закрытый репозиторий, deploy keys запрещены организацией. Поэтому

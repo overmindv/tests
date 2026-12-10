@@ -92,6 +92,18 @@ class CatalogGateway:
         )
         return CatalogTopic.model_validate(result)
 
+    def add_prerequisite(self, actor: AuthContext, *, topic_id: str, prerequisite_id: str) -> str:
+        result = self._call(
+            actor,
+            "AddTopicPrerequisite",
+            "mutation",
+            "addTopicPrerequisite",
+            "prerequisiteTopicId",
+            "TopicPrerequisiteInput!",
+            {"topicId": topic_id, "prerequisiteTopicId": prerequisite_id},
+        )
+        return result["prerequisiteTopicId"]
+
     def course(self, actor: AuthContext, course_id: str) -> CatalogCourse:
         query = f"query PilotCourse($id: ID!) {{ course(id: $id) {{ {_COURSE} }} }}"
         data = self._gql.execute("PilotCourse", query, {"id": course_id}, token=actor.token, capture_body=False)
