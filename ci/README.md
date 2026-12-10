@@ -127,6 +127,21 @@ OVM_E2E_ISOLATED_STACK=1 OVM_ADAPTIVE_PLAN_E2E=1 .venv/bin/python -m pytest -q t
 Recommendations `TestKafkaEvidenceCommit` и
 `TestPostgresGoalCompletionRollsBackAndReopensOnCorrection`.
 
+## Проверка рейтинга
+
+На изолированном стенде учебного плана включите события вклада Content
+(`CONTENT_CONTRIBUTION_ENABLED=true`) и выполнения целей Recommendations
+(`RECOMMENDATIONS_GOAL_COMPLETION_ENABLED=true`). Поднимите Rating с обработкой
+учебных и редакторских событий и подключите его к Users и Gateway.
+
+```bash
+OVM_E2E_ISOLATED_STACK=1 OVM_RATING_E2E=1 .venv/bin/python -m pytest -q tests/test_rating.py
+```
+
+Сценарий проверяет начисления за решение, цель и публикацию, отмену баллов после
+скрытия материала и выход из публичной таблицы. Дневной лимит и дедупликацию
+целей проверяют компонентные тесты Rating.
+
 ## Проверка восстановления доставки оценок
 
 Используйте чистый одноразовый стенд с Kafka, Tasks, Recommendations и Rating.

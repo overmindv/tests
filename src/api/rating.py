@@ -49,6 +49,16 @@ class RatingGateway:
     def __init__(self, gql: GraphQLClient) -> None:
         self._gql = gql
 
+    def set_visibility(self, actor: AuthContext, *, visible: bool) -> bool:
+        data = self._gql.execute(
+            "SetMyRatingVisibility",
+            "mutation SetMyRatingVisibility($visible: Boolean!) { setMyRatingVisibility(visible: $visible) }",
+            {"visible": visible},
+            token=actor.token,
+            capture_body=False,
+        )
+        return data["setMyRatingVisibility"]
+
     def leaderboard(self, *, mode: RatingMode = "TOTAL", limit: int = 20, cursor: str | None = None) -> LeaderboardPage:
         data = self._gql.execute(
             "Leaderboard",

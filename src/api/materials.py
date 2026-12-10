@@ -50,6 +50,10 @@ class Material(CatalogEntry):
     revision: Revision | None
 
 
+class MaterialModeration(_MaterialResponse):
+    hidden: bool
+
+
 class ChangeRevision(_MaterialResponse):
     id: str
     ordinal: int
@@ -516,6 +520,27 @@ class MaterialGateway:
         model: type[_Response],
     ) -> _Response:
         return model.model_validate(self._request(actor, "query", field, parameters, arguments, selection, variables))
+
+    def hide_published(
+        self,
+        actor: AuthContext,
+        *,
+        material_id: str,
+        published_revision_id: str,
+        moderation_version: int,
+        reason: str,
+    ) -> MaterialModeration:
+        return self._mutate(
+            actor,
+            "setMaterialModeration",
+            "SetMaterialModerationInput",
+            "hidden",
+            {
+                "materialId": material_id, "expectedPublishedRevisionId": published_revision_id,
+                "expectedVersion": str(moderation_version), "action": "hide", "reason": reason,
+            },
+            MaterialModeration,
+        )
 
     def _mutate(
         self,
