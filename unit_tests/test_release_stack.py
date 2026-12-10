@@ -256,7 +256,8 @@ def test_catalog_bootstrap_is_not_a_release_service():
         stack.verify_config(actual, release, INFRA)
 
 
-def test_media_bucket_job_can_mount_only_checked_out_policy(tmp_path):
+@pytest.mark.parametrize("drift", ["source", "target", "read_only"])
+def test_media_bucket_job_can_mount_only_checked_out_policy(tmp_path, drift):
     release = stack.validate_manifest(candidate(), REGISTRY)
     actual = services(release)
     path = tmp_path / "config/media/public-policy.json"
@@ -275,10 +276,10 @@ def test_media_bucket_job_can_mount_only_checked_out_policy(tmp_path):
         "volumes": [mount],
     }
     stack.verify_config(actual, release, tmp_path)
-    for change in ({"source": str(path.parent)}, {"target": "/tmp/policy"}, {"read_only": False}):
-        actual["media-buckets"]["volumes"] = [{**mount, **change}]
-        with pytest.raises(ValueError, match="host access"):
-            stack.verify_config(actual, release, tmp_path)
+    changed_value = {"source": str(path.parent), "target": "/tmp/policy", "read_only": False}
+    actual["media-buckets"]["volumes"] = [{**mount, drift: changed_value[drift]}]
+    with pytest.raises(ValueError, match="host access"):
+        stack.verify_config(actual, release, tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -324,7 +325,8 @@ def test_compiler_cannot_join_a_second_network():
         stack.verify_config(actual, release, INFRA)
 
 
-def test_kafka_topics_can_only_mount_the_checked_out_script(tmp_path):
+@pytest.mark.parametrize("drift", ["read_only", "source", "target"])
+def test_kafka_topics_can_only_mount_the_checked_out_script(tmp_path, drift):
     release = stack.validate_manifest(candidate(), REGISTRY)
     actual = services(release)
     script = tmp_path / stack.KAFKA_TOPICS_SCRIPT
@@ -341,10 +343,10 @@ def test_kafka_topics_can_only_mount_the_checked_out_script(tmp_path):
     overlay = stack.render_overlay(actual, release)
     assert "source: ./scripts/kafka/topics.sh" in overlay
     stack.verify_config(actual, release, tmp_path)
-    for change in ({"read_only": False}, {"source": str(script.parent)}, {"target": "/etc/topics.sh"}):
-        actual["kafka-topics"]["volumes"] = [{**mount, **change}]
-        with pytest.raises(ValueError, match="host access"):
-            stack.verify_config(actual, release, tmp_path)
+    changed_value = {"read_only": False, "source": str(script.parent), "target": "/etc/topics.sh"}
+    actual["kafka-topics"]["volumes"] = [{**mount, drift: changed_value[drift]}]
+    with pytest.raises(ValueError, match="host access"):
+        stack.verify_config(actual, release, tmp_path)
 
 
 def test_compiler_cannot_use_a_separate_release_image():

@@ -42,13 +42,26 @@ def test_unpinned_service_is_rejected():
         graded.validate_release_stack({"sandbox": {}, "unreviewed": {}, "test": {}}, {"sandbox": {}})
 
 
-def test_runtime_receipt_requires_unique_expected_containers():
+SANDBOX_RECEIPT = {"project": PROJECT, "service": "sandbox", "image_id": WORKER["id"]}
+
+
+def test_runtime_receipt_accepts_expected_container():
     expected = {"sandbox": WORKER}
-    row = {"project": PROJECT, "service": "sandbox", "image_id": WORKER["id"]}
-    assert graded.verify_observed_images(PROJECT, expected, [row]) == expected
-    for rows in ([], [row, row], [row | {"project": "shared"}], [row | {"image_id": "sha256:" + "b" * 64}]):
-        with pytest.raises(RuntimeError):
-            graded.verify_observed_images(PROJECT, expected, rows)
+    assert graded.verify_observed_images(PROJECT, expected, [SANDBOX_RECEIPT]) == expected
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        pytest.param([], id="missing"),
+        pytest.param([SANDBOX_RECEIPT, SANDBOX_RECEIPT], id="duplicate"),
+        pytest.param([SANDBOX_RECEIPT | {"project": "shared"}], id="wrong-project"),
+        pytest.param([SANDBOX_RECEIPT | {"image_id": "sha256:" + "b" * 64}], id="wrong-image"),
+    ],
+)
+def test_runtime_receipt_rejects_unexpected_containers(rows):
+    with pytest.raises(RuntimeError):
+        graded.verify_observed_images(PROJECT, {"sandbox": WORKER}, rows)
 
 
 def test_missing_release_image_is_not_replaced_or_rebuilt(monkeypatch):
