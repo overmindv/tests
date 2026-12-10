@@ -80,6 +80,31 @@ Reporting regression checks: `python -m pytest unit_tests`. The API selector is
 `python -m pytest -m 'e2e and not skip_ci'`. Browser scenarios still run if an API
 scenario fails, so both student and author evidence is available for diagnosis.
 
+## Проверка публикации материалов
+
+Сценарий `tests/test_material_review.py` использует одноразовый стенд с Users,
+Entities, Content и Gateway. Для темы тест создаёт двух рецензентов через
+`REVIEW_FIXTURE_USERS_URL`. Они одобряют публикацию и последующие версии правки.
+
+В Users настройте `USERS_ENTITIES_URL` и `USERS_REVIEW_GRANTS_TOKEN`.
+Content читает право рецензирования через `CONTENT_REVIEW_USERS_URL` и
+`CONTENT_REVIEW_USERS_TOKEN`, баллы через `CONTENT_REVIEW_RATINGS_URL` и
+`CONTENT_REVIEW_RATINGS_TOKEN`. Для баллов можно использовать собственный endpoint
+Content с `CONTENT_EDITORIAL_SCORES_MODE=enabled` и
+`CONTENT_EDITORIAL_SCORES_TOKEN`. Для обоих источников нужны отдельные токены.
+Content допускает HTTP к источникам на loopback и требует HTTPS вне loopback.
+
+Перед запуском задайте `BASE_URL`, `REVIEW_FIXTURE_USERS_URL` и реквизиты
+bootstrap-администратора проверяемого стенда. Запустите команду из каталога Tests.
+
+```sh
+OVM_E2E_ISOLATED_STACK=1 OVM_MATERIAL_REVIEW_E2E=1 .venv/bin/python -m pytest -q tests/test_material_review.py
+```
+
+Сценарий проверяет скрытый черновик, новую версию с устаревшим одобрением,
+конфликт публикаций, перенос правки и возврат старого текста новой версией.
+Созданные материалы остаются в одноразовой базе до завершения прогона.
+
 ## Расположение полного gate
 
 Recommendations — закрытый репозиторий, deploy keys запрещены организацией. Поэтому
