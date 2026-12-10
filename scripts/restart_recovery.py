@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import re
 import subprocess
+import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, monotonic_ns, sleep
 from typing import NamedTuple
+from urllib.parse import urlsplit
+from uuid import UUID
 
 BACKLOG_BURST = 8
 DISK_MOUNT = "/var/lib/postgresql/graded-outbox"
@@ -255,21 +261,101 @@ def _recover(project: str, evidence: Path, done: Event, target: str) -> None:
         (evidence / "worker-drained").touch(exist_ok=False)
 
 
+def _learning_offsets(broker: str, done: Event, group: str) -> None:
+    topic = "learning.outcome.v1"
+    deadline = monotonic() + 25
+    while not done.is_set() and monotonic() < deadline:
+        status = _docker(
+            "exec", broker, "/opt/kafka/bin/kafka-consumer-groups.sh",
+            "--bootstrap-server", "localhost:9092", "--describe", "--offsets",
+            "--group", group, "--timeout", "5000", timeout=12, include_stderr=True,
+        )
+        for line in status.splitlines():
+            columns = line.split()
+            if columns[:3] == [group, topic, "0"] and columns[3:6] == ["4", "4", "0"]:
+                return
+        done.wait(0.25)
+    raise RuntimeError(f"Learning outcome replay did not drain for {group}")
+
+
+def _replay_learning_outcomes(project: str, evidence: Path, done: Event) -> None:
+    if not _wait_marker(evidence / "broker-replay.request", done, 90):
+        return
+    broker = _running_container(project, "kafka")
+    database = _running_container(project, "recommendations-db")
+    replay = json.loads((evidence / "broker-replay.request").read_text(encoding="utf-8"))
+    if replay.keys() != {"accepted", "earlier"} or any(
+        not isinstance(value, str) or str(UUID(value)) != value for value in replay.values()
+    ) or replay["accepted"] == replay["earlier"]:
+        raise RuntimeError("Invalid fixture submission IDs")
+    topic_args = ("--bootstrap-server", "localhost:9092", "--topic", "learning.outcome.v1")
+    original = _docker(
+        "exec", broker, "/opt/kafka/bin/kafka-console-consumer.sh", *topic_args,
+        "--from-beginning", "--max-messages", "2", "--timeout-ms", "8000",
+        "--property", "print.key=true", "--property", "key.separator=|",
+    )
+    records = [row for row in original.splitlines() if re.fullmatch(r"[a-f0-9-]{36}\|\{.*\}", row)]
+    if len(records) != 2 or {row.partition("|")[0] for row in records} != set(replay.values()):
+        raise RuntimeError("Expected exactly two original fixture outcomes")
+    payload = "\n".join(reversed(records)) + "\n"
+    producer = subprocess.run(
+        ["docker", "exec", "-i", broker, "/opt/kafka/bin/kafka-console-producer.sh",
+         *topic_args, "--property", "parse.key=true", "--property", "key.separator=|", "--producer-property", "acks=all"],
+        input=payload, capture_output=True, text=True, timeout=15,
+    )
+    if producer.returncode != 0:
+        raise RuntimeError("Could not replay fixture outcomes")
+    for group in ("rating-solve-v1", "recommendations-learning-evidence-v1"):
+        _learning_offsets(broker, done, group)
+
+    def query(statement: str) -> str:
+        return _docker(
+            "exec", database, "sh", "-ec",
+            'exec psql -qAtX --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" -c "$1"',
+            "_", statement,
+        )
+
+    if query(
+        "SELECT count(*) FROM learning_evidence_rejections "
+        "WHERE topic='learning.outcome.v1' AND partition=0 AND message_offset IN (2,3)"
+    ) != "0":
+        raise RuntimeError("Recommendations rejected a replayed fixture outcome")
+    counts = {}
+    for label, verdict in (("accepted", "accepted"), ("earlier", "wrong_answer")):
+        submission = replay[label]
+        count, has_projection = query(
+            f"SELECT (SELECT count(*) FROM learning_outcome_history WHERE submission_id='{submission}'), "
+            "EXISTS (SELECT 1 FROM learning_task_outcomes o JOIN learning_outcome_history h "
+            "ON h.event_id=o.event_id JOIN learning_evidence_inbox i ON i.event_id=o.event_id AND i.source='tasks' "
+            f"WHERE o.submission_id='{submission}' AND o.verdict='{verdict}')"
+        ).split("|")
+        if has_projection != "t":
+            raise RuntimeError("Expected outcome is absent from the learning evidence")
+        counts[f"{label}_outcomes"] = int(count)
+    pending = evidence / "broker-replay-result.tmp"
+    pending.write_text(json.dumps(counts), encoding="utf-8")
+    pending.rename(evidence / "broker-replayed")
+
+
 @contextmanager
 def restart_recovery(project: str, evidence: Path, target: str):
     if not re.fullmatch(r"ovm-graded-[0-9a-f]{16}", project):
         raise ValueError("Recovery requires an isolated graded project")
-    if target not in _SERVICES:
+    if target not in _SERVICES and target != "learning":
         raise ValueError("Unsupported graded recovery target")
     done = Event()
     failures = []
 
+    service_target = "broker" if target == "learning" else target
+
     def control():
         try:
-            _recover(project, evidence, done, target)
+            _recover(project, evidence, done, service_target)
+            if target == "learning":
+                _replay_learning_outcomes(project, evidence, done)
         except Exception as exc:
             failures.append(exc)
-            (evidence / f"{target}-recovery.failed").touch(exist_ok=True)
+            (evidence / f"{service_target}-recovery.failed").touch(exist_ok=True)
 
     worker = Thread(target=control, name=f"graded-{target}-recovery")
     worker.start()
@@ -280,3 +366,41 @@ def restart_recovery(project: str, evidence: Path, target: str):
         worker.join()
     if failures:
         raise RuntimeError(f"{target} recovery controller failed") from failures[0]
+
+
+def _check_fixture_gateway(project: str, url: str) -> None:
+    if not re.fullmatch(r"ovm-graded-[0-9a-f]{16}", project):
+        raise ValueError("Recovery requires an isolated graded project")
+    address = urlsplit(url)
+    if (
+        address.scheme != "http" or address.hostname not in {"127.0.0.1", "localhost"}
+        or address.port is None or address.path not in {"", "/"} or address.query or address.fragment
+        or address.username is not None
+    ):
+        raise ValueError("BASE_URL must point to the loopback port of the fixture Gateway")
+    gateway = _running_container(project, "api-gateway")
+    publications = _docker("port", gateway, "8081/tcp").splitlines()
+    if f"127.0.0.1:{address.port}" not in publications:
+        raise ValueError("BASE_URL must use the named project's loopback Gateway binding")
+
+
+def run_learning_recovery() -> int:
+    parser = argparse.ArgumentParser(description="Exercise learning outcome recovery on a disposable stack")
+    parser.add_argument("--project", required=True, help="Name of the isolated Docker project")
+    args = parser.parse_args()
+    if os.getenv("OVM_E2E_ISOLATED_STACK") != "1":
+        parser.error("OVM_E2E_ISOLATED_STACK=1 is required")
+    _check_fixture_gateway(args.project, os.environ["BASE_URL"])
+    with tempfile.TemporaryDirectory(prefix="ovm-learning-recovery-") as directory:
+        env = {**os.environ, "OVM_EVENT_RECOVERY_E2E": "1", "OVM_EVENT_RECOVERY_DIR": directory}
+        with restart_recovery(args.project, Path(directory), "learning"):
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "tests/test_event_recovery.py"], env=env, check=False, timeout=275,
+            )
+        if result.returncode == 0 and not (Path(directory) / "broker-replayed").is_file():
+            raise RuntimeError("Event recovery did not run")
+    return result.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_learning_recovery())
