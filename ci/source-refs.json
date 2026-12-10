@@ -1,14 +1,14 @@
 {
-  "infra": "ad94255851617c9d5aed97efd46144ea13232285",
-  "users": "fc7e552e22908682f16b22e3b615d6b6dbd8c35a",
-  "entities": "9e98d20248e494826295a1479fdb01675312824c",
-  "tasks": "93c61b7e6c6f2e4dd3e0fb41656339461147de10",
-  "task-hunter": "a9c3ce282b8779b446e40b4b68c5ae18a79cd28f",
-  "recommendations": "3aac2bb89316e39d6f23c3bfd786b94c0de78e2f",
+  "infra": "a27d42c47c1b8abfc1d3088fc40afcf3067cee22",
+  "users": "ca3375963b99b8487bf4d6f2aef9d432e397e818",
+  "entities": "9b42b6a249c0baf02761a7374c9ca07b31da41b8",
+  "tasks": "3de6a44248bcc3781707b77df342ede507ca98e7",
+  "task-hunter": "897706a1d3d587f9755cebba37fafd4f49963a8b",
+  "recommendations": "5bc03c90b2b5137dc133c749417b73a653f33941",
   "sandbox": "e326991a608af4e402e516e99b39aea649fcd14d",
-  "content": "03900035976545c35deafd6245d719c1b2ed6db9",
-  "media": "aa8a5f05f2cbaa0c9c79cd160dac13656714cbf7",
-  "feed": "a7bfe7925b145a126de623a33b0e1d45b2b40ec4",
-  "frontend": "4901c2a58ceb0d60cee2987d6b7d769bf008b193",
-  "api-gateway": "5d9f78dc19a3761767395c9a087e9236672d1819"
+  "content": "254e194eec8e9e54f12370085887c9afd13f9662",
+  "media": "b0926c6c2edf730e570c4b7bfb3c12336f984f5a",
+  "feed": "938006e2a8253793425d48acc5b149c7c1b6ac4c",
+  "frontend": "dbcfb2e57e3b5d16da8221f52c6ccfb3e666bdc9",
+  "api-gateway": "4410061f4b2e368c8fa18f9a02f07505ba60dec7"
 }
